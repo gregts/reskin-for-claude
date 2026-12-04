@@ -383,10 +383,11 @@ test('round 5: the listing request really goes over the checked socket; lookups 
   try {
     const pre = netConnect({ host: '127.0.0.1', port })
     await new Promise((r) => pre.once('connect', r))
+    const prePort = pre.localPort // read while open: Node 22 forgets it once the socket closes
     let calls = 0
     assert.deepEqual(await getJson(`http://127.0.0.1:${port}/json/list`, { connect: () => { calls++; return pre } }), [])
     assert.equal(calls, 1, 'the only connection is the supplied one')
-    assert.deepEqual(seen, [pre.localPort], 'the request arrived on the checked socket')
+    assert.deepEqual(seen, [prePort], 'the request arrived on the checked socket')
   } finally { for (const c of open) c.destroy(); s.close() }
   const row = (n) => ({ failed: false, status: 0, out: `p1\nf5\nn${n}\n`, err: '' })
   assert.equal(socketOwner(row('127.0.0.1:5000->127.0.0.1:6665'), row('127.0.0.1:6665->127.0.0.1:5000'), 6665, 5000).ok, true)
