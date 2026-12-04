@@ -4,7 +4,7 @@
 
 - **17 colour skins** for the whole app (sidebar, chat, cards, menus and buttons), each with a dark and a light half
   that follows Claude's own Appearance setting.
-- **Ten fonts** you choose per part of the app, with sizes and weights.
+- **Eleven fonts** you choose per part of the app, with sizes and weights.
 - **Bigger project headers** in the Code tab's sidebar, coloured by activity.
 - **An optional band** above the message box to switch all of it without typing.
 
@@ -20,7 +20,7 @@ https://github.com/user-attachments/assets/05a4a8aa-1eb6-4683-84c7-f9822a66cf17
 
 Reskin comes in two flavours. Both have all 17 skins, each with a light and a dark half, and both use `/skin`.
 
-- **Full:** the skins on the whole app, the Chat tab included, plus ten fonts and bigger, bolder sidebar headers.
+- **Full:** the skins on the whole app, the Chat tab included, plus eleven fonts and bigger, bolder sidebar headers.
   It goes through Claude's Developer menu: one click each time Claude starts.
 - **Light:** the skins on the Code tab, and they stay on after Claude restarts or updates itself. It never goes
   through the Developer menu, so it suits anyone uneasy about that. What it cannot do: the Chat tab, fonts and the
@@ -78,7 +78,7 @@ release is tried by hand on a real Mac before it ships. 2.0 is where that ended 
 ## The skins
 
 Each picture: the dark half on the left, the light half on the right. Real screenshots of the Claude desktop app
-with each skin on. Each also shows one of the ten fonts, named beside the skin: fonts are chosen separately and do
+with each skin on. Each also shows one of the eleven fonts, named beside the skin: fonts are chosen separately and do
 not come with a skin. All of them were taken in the Code tab of the Claude desktop app, with the sidebar sections open.
 
 | | |
@@ -182,7 +182,7 @@ claude plugin update skin@reskin-for-claude
 ```
 
 Then type `/reload-plugins` in each open Code tab session, so it runs the new version. When the release notes say the
-colour helper inside Claude changed (2.2.0 changes it), quit Claude completely (Cmd+Q) and open it again
+colour helper inside Claude changed (2.4.0 changes it), quit Claude completely (Cmd+Q) and open it again
 instead: Reskin refuses an older helper until Claude restarts, and a command that meets one says "Quit and reopen
 Claude once". Quitting and reopening is always safe.
 
@@ -210,8 +210,9 @@ This section and the ones under it are about the full flavour.
 
 ### The appearance band (optional, off until you turn it on)
 
-`/skin band on` adds a quiet line above the message box with three words: **Skins**, **Fonts** and **Sidebar**. Press
-one to open its row underneath (one row at a time); press it again, or the ✕ at the right, to close it. `/skin band off`
+`/skin band on` adds a quiet line above the message box: **Skins**, **Fonts**, **Sidebar**, **Favourites** and the numbers **1 2 3**. Press
+a word to open its row underneath (one row at a time); press it again, or the ✕ at the right, to close it. A saved number
+puts its favourite on instead (see below). `/skin band off`
 hides the band. It stays on or off for every session until you change it; a new chat shows it once its session starts.
 
 - **Skins**: pick a skin (or Claude's own colours) and press Apply. When Reskin has read back that the skin is on, the
@@ -219,6 +220,11 @@ hides the band. It stays on or off for every session until you change it; a new 
   (A skin switched by typing clears that line.) Reset puts Claude's own colours back (the helper stays, so the next skin needs no click).
 - **Fonts**: the same row as `/skin fonts`.
 - **Sidebar**: the project headers on or off (`/skin type on` / `/skin type off`), with Apply.
+- **Favourites 1, 2, 3**: each number holds one whole combination: the skin, the fonts with their sizes and weights,
+  and the project headers. A number in colour holds a combination, and pressing it puts all of it on at
+  once; a dim one is empty, and pressing it opens the Favourites row on that slot. In that row, **Save what's on now** keeps what
+  you see (Reskin reads it back first, and says so if any part cannot be read), and **Clear** empties the slot. Typed:
+  `/skin fav` lists them, `/skin fav 1` puts one on, `/skin fav save 1` and `/skin fav clear 1`.
 - The band's buttons go through the colour helper only and never tick anything by themselves. With no helper yet, a
   row offers **Set up with one tick…**, which opens the usual card. Wait for that card, then click **Developer > Enable
   Main Process Debugger** once.
@@ -274,8 +280,8 @@ names stay until `/skin type off`.
 You can also type `/skin font plex 16` (IBM Plex Sans throughout the app, chat text at 16px) or `/skin font list` (the
 fonts, whether each is installed, and where to download it).
 
-- Ten free fonts (SIL Open Font License, as distributed by Google Fonts): Inter Tight, Literata, IBM Plex Sans, Noto Sans, Roboto, Lato, Zen Maru
-  Gothic, Commissioner, JetBrains Mono and Geist. Reskin ships names only, never font files: install a font first (`/skin font
+- Eleven free fonts (SIL Open Font License, as distributed by Google Fonts): Commissioner, Geist, Google Sans, IBM Plex Sans, Inter Tight,
+  JetBrains Mono, Lato, Literata, Noto Sans, Roboto and Zen Maru Gothic. Reskin ships names only, never font files: install a font first (`/skin font
   list` has the links); Reskin checks that it is installed before it uses it.
 - Sizes: chat text 12 to 16 px, sidebar rows 12 to 15 px, project headers 12 to 16 px. Weights: chat text and sidebar
   rows 300, 400 or 500; project headers 400, 500 or 600; only weights the chosen font has. All parts and Everything
@@ -340,7 +346,7 @@ about the full flavour.
 - It applies only its own 17 colour skins, one optional type sheet and optional fonts. Skins change colours only. The type sheet sets
   project headers to 14px at weight 400 or 500, in the main text colour or the accent colour, draws one thin accent
   stripe beside the open chat's project, and sets the shared sidebar row text size to 13px, which can affect session
-  names and other sidebar text. Fonts set the family, size and weight of chosen parts, from fixed tables of ten
+  names and other sidebar text. Fonts set the family, size and weight of chosen parts, from fixed tables of eleven
   fonts, sizes and weights; no font file is loaded. Nothing is hidden or renamed.
 - It never takes screenshots in normal use.
 
@@ -370,7 +376,8 @@ Full flavour: to stop using Reskin but keep it installed, type `/skin band off`,
   clicked later, quit and reopen Claude.
 - If a run warns that the Developer menu item may still show a tick, do not click it (a click opens the debugger
   again). Quit and reopen Claude instead.
-- `lsof -nP -iTCP:9229 -sTCP:LISTEN` prints nothing when the debugger is closed.
+- `lsof -nP -iTCP:6665,9229 -sTCP:LISTEN` prints nothing when the debugger is closed (newer Claude uses port 6665,
+  older Claude 9229).
 - `/skin log` shows the last five runs. The full log is `~/Library/Logs/Reskin/skin.log`. Known secret formats are
   removed from it, but that is a filter, not a guarantee: read an entry before you share it.
 - `/skin check` reports `FAIL` or `structure changed` when a Claude update changed what Reskin paints, with a `Repair:`
@@ -388,6 +395,7 @@ earlier builds; they do not establish type compatibility. Type checks are listed
 
 | Claude desktop | Mac | macOS | Chrome | Node | What ran | Result |
 |---|---|---|---|---|---|---|
+| 18.19841.1 | MacBook Pro 14-inch, M4 Pro | 27.2 | running | 26.10.0 | development copy of 2.4.0 (installed as 2.4.1, not from this repo): full flavour, the first tick through the new debugger port 6665, then Nord from the band and Google Sans from the fonts card through the colour helper, debugger confirmed closed | passed |
 | 5.11492.5 | MacBook Pro 14-inch, M4 Pro | 27.2 | not running | 26.10.0 | development copies of 2.3.0 (not from this repo; 2.3.1 no longer runs the two together): both flavours together in dark, the Custom tab showing the colour fields, colours showing as typed, a skin saved under a name, picked from the Skins menu and from `/skin <name>`, the full flavour's colours turned off for it | passed |
 | 5.11492.5 | MacBook Pro 14-inch, M4 Pro | 27.2 | not running | 26.10.0 | development copies of 2.2.0 (not from this repo): full flavour, `/skin oled` with Geist and bold headers, `check` in dark with colours matching (light half not checked); light flavour, oled colours read back from the window in dark | passed |
 | 5.11492.5 | MacBook Pro 14-inch, M4 Pro | 27.2 | not running | 26.10.0 | development copies of 2.1.0 (not from this repo): light flavour, all 16 skins in light and dark, colours read back from the window, every Code tab session following one switch, still on after quitting Claude; full flavour, `/skin kanagawa` colours read back in light, and `check` in light with every font, size and weight line and the project headers matching (colours off for that check) | passed |

@@ -42,8 +42,15 @@ test('every skin is a starting point Claude accepts, and unchanged it is exactly
 })
 
 test('the theme as text reads back the same, and a bare line goes to the mode it looks like', async () => {
-  const d = fromText('from dracula; light accent #ff79c6; always dark', startFrom('claude')).custom
+  const d = fromText('from dracula; light accent #ff79c6', startFrom('claude')).custom
   expect(fromText(toText(d), startFrom('claude')).custom).toEqual(d)
+  // The hidden mode phrase was removed (22 Nov 2026): not read, reported as not understood, never written.
+  for (const phrase of ['always dark', 'mode light']) {
+    const r = fromText(`from dracula; ${phrase}`, startFrom('claude'))
+    expect(r.custom.scheme).toBe('system')
+    expect(r.unread).toEqual([phrase])
+  }
+  expect(toText({ ...d, scheme: 'dark' })).not.toContain('always')
   const bright = fromText('bg #FFF fg #030303 accent #ff6363', startFrom('claude')).custom
   expect(bright.light).toEqual({ bg: '#ffffff', fg: '#030303', accent: '#ff6363' })
   const dark = fromText('background: #1e1e2e, text: #cdd6f4, accent: #cba6f7', startFrom('claude')).custom

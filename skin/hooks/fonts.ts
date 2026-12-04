@@ -4,13 +4,14 @@
 
 export const FONT_LABELS: Readonly<Record<string, string>> = {
   'inter-tight': 'Inter Tight', literata: 'Literata', plex: 'IBM Plex Sans', noto: 'Noto Sans', roboto: 'Roboto', lato: 'Lato', 'zen-maru': 'Zen Maru Gothic',
-  commissioner: 'Commissioner', jetbrains: 'JetBrains Mono', geist: 'Geist',
+  commissioner: 'Commissioner', jetbrains: 'JetBrains Mono', geist: 'Geist', 'google-sans': 'Google Sans',
 }
 // Only the weights each family really has (the tool's FONT_WEIGHTS).
 export const FONT_WEIGHTS: Readonly<Record<string, readonly number[]>> = {
   'inter-tight': [300, 400, 500, 600], literata: [300, 400, 500, 600], plex: [300, 400, 500, 600], noto: [300, 400, 500, 600],
   roboto: [300, 400, 500, 600], lato: [300, 400], 'zen-maru': [300, 400, 500],
   commissioner: [300, 400, 500, 600], jetbrains: [300, 400, 500, 600], geist: [300, 400, 500, 600],
+  'google-sans': [400, 500, 600],
 }
 export type SectionId = 'all' | 'chat' | 'rows' | 'headers' | 'ui'
 export type Section = { id: SectionId; label: string; help: string; sizes: readonly number[]; weights: readonly number[] }
@@ -58,7 +59,8 @@ export const allPicks = (look: readonly string[]): Record<SectionId, Picks> =>
 export type Option = { value: string; label: string }
 export function fontOptions(id: SectionId): Option[] {
   return [id === 'ui' || id === 'all' ? { value: 'claude', label: "Claude's own" } : { value: 'same', label: 'Same as everything else' },
-    ...Object.entries(FONT_LABELS).map(([value, label]) => ({ value, label }))]
+    // A to Z by name (22 Nov 2026), not in the order fonts were added.
+    ...Object.entries(FONT_LABELS).map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label, 'en'))]
 }
 export const sizeOptions = (id: SectionId): Option[] => [{ value: 'claude', label: "Claude's size" }, ...sectionOf(id).sizes.map(z => ({ value: String(z), label: `${z} px` }))]
 // The font that section shows with these choices: its own, else everything else's (from the card's ui choice).

@@ -25,7 +25,22 @@ export type Parsed =
   | { kind: 'off'; via: Via }
   | { kind: 'remove'; via: Via }
   | { kind: 'apply'; name: string; via: Via }
+  | { kind: 'fav'; sub: 'list' | 'apply' | 'save' | 'clear'; n?: number; via: Via }
   | { kind: 'bad'; why: string }
+
+export const FAV_USAGE = 'Use /skin fav (list them), /skin fav 1 (put favourite 1 on), /skin fav save 1 (save what is on now into it) or /skin fav clear 1. Favourites are 1, 2 and 3.'
+function parseFav(rest: string[], flags: string[], via: Via): Parsed {
+  const n = (w: string | undefined) => (w !== undefined && /^[1-3]$/.test(w) ? Number(w) : null)
+  if (rest.length === 1 || (rest.length === 2 && rest[1] === 'list')) return flags.length ? { kind: 'bad', why: 'fav takes no options here.' } : { kind: 'fav', sub: 'list', via: 'auto' }
+  if (rest.length === 2 && n(rest[1]) !== null) {
+    if (via === 'one-click') return { kind: 'bad', why: 'A favourite goes on through the colour helper, or with --tick when none runs.' }
+    return { kind: 'fav', sub: 'apply', n: n(rest[1])!, via }
+  }
+  if (rest.length === 3 && (rest[1] === 'save' || rest[1] === 'clear') && n(rest[2]) !== null) {
+    return flags.length ? { kind: 'bad', why: `fav ${rest[1]} takes no options.` } : { kind: 'fav', sub: rest[1], n: n(rest[2])!, via: 'auto' }
+  }
+  return { kind: 'bad', why: FAV_USAGE }
+}
 
 // `oneClick` false (a tick-only release): the error texts offer --tick only.
 export function parse(args: string, oneClick = true): Parsed {
@@ -36,6 +51,8 @@ export function parse(args: string, oneClick = true): Parsed {
   if (unknown) return { kind: 'bad', why: `Unknown option ${unknown}. Use --tick${oneClick ? ' or --one-click' : ''}.` }
   if (flags.includes('--tick') && flags.includes('--one-click')) return { kind: 'bad', why: oneClick ? 'Choose one: --tick or --one-click.' : '--one-click is not in this release. Use --tick.' }
   const via: Via = flags.includes('--tick') ? 'tick' : flags.includes('--one-click') ? 'one-click' : 'auto'
+  // Favourites 1, 2, 3 (22 Nov 2026): /skin fav [list], /skin fav <n> [--tick], /skin fav save <n>, /skin fav clear <n>.
+  if (rest[0] === 'fav') return parseFav(rest, flags, via)
   // The one-line command (3 Nov 2026): a skin with font or type parts, or font and type together. The tool checks the
   // whole line; here only its shape, so a tick can carry the parts (--want-font, --want-type).
   const keys = rest.filter(w => w === 'font' || w === 'type').length
@@ -224,7 +241,7 @@ export function summary(name: string, exitCode: number, stdout: string, stderr: 
   const portState = find('PORT_STATE:')?.slice('PORT_STATE:'.length).trim()
   const result = find('RESULT:')?.slice('RESULT:'.length).trim()
   const portLine = portState !== undefined && portState !== 'closed' && result !== 'refused'
-    ? `PORT 9229 IS NOT CONFIRMED CLOSED (${portState}). Quit and reopen Claude (Cmd+Q, then open it again); leave the Developer menu item alone.`
+    ? `THE DEBUGGER PORT IS NOT CONFIRMED CLOSED (${portState}). Quit and reopen Claude (Cmd+Q, then open it again); leave the Developer menu item alone.`
     : undefined
   const report = keep(lines)
   // The helper's own answers (switch, status) carry their headline as the first plain line.
@@ -393,6 +410,7 @@ export const ABOUT = [
   '',
   'Fonts (in copies that have them) are optional too: /skin font list, /skin font <name> [size], /skin font off. A size from 12 to 16 (for example /skin font plex 14) sets chat text and the message box only; while it is on, Claude\'s own Transcript text size has no effect on them. A font changes chat text, replies, the message box, buttons and the sidebar; code and the large serif titles stay Claude\'s. Reskin checks the font is installed first. While one is on, Claude\'s own font menu has no effect on that text. After Claude restarts, the next skin brings the headers and font back by itself.',
   'No skin needed: /skin type on --tick, /skin font <name> [size] --tick, /skin font <name> type on --tick and /skin fonts --tick (in copies with fonts) start the colour helper with one tick and put no skin on. Any Reskin skin is taken off, a Claude page may reload once, and the headers and font you had last time come back too (the card lists them before you click). If a colour helper is already running, they need no tick: use the same command without --tick. /skin off --tick still takes the skin and the helper away.',
+  'Favourites: /skin band on shows a Favourites row and buttons 1, 2 and 3. Each holds one combination: the skin, the fonts, sizes and weights, and the project headers. Save puts what is on now into one; pressing its number puts all of it back at once, through the colour helper (never a tick by itself). Typed: /skin fav, /skin fav 1, /skin fav save 1, /skin fav clear 1; with no colour helper, /skin fav 1 --tick.',
   'One line can set several parts at once: /skin dracula font plex type on. Reskin checks the whole line first and changes nothing if any part is wrong; then it sets the skin, the font and the headers in that order, stops at the first part that does not work, and says what is on. Without a colour helper the line needs one tick, as a skin does.',
   '',
   'Every /skin run except /skin about and /skin log is saved for troubleshooting in ~/Library/Logs/Reskin/skin.log (known secret formats removed). /skin log shows the last few.',
@@ -423,7 +441,8 @@ export function fontsOf(releaseJson: string | null): boolean {
 export const argumentHintOf = (oneClick: boolean, fonts = false) => `[name | off | remove | status | check | type on|off${fonts ? ' | font <name>|off|list | fonts' : ''} | list | log | about] [--tick${oneClick ? ' | --one-click' : ''}]`
 
 // The font names the tool offers (FONT_STACKS in skin-tool/skin-lib.mjs), for the typeahead only: the tool checks every name.
-export const FONT_NAMES = ['inter-tight', 'literata', 'plex', 'noto', 'roboto', 'lato', 'zen-maru', 'commissioner', 'jetbrains', 'geist'] as const
+// A to Z by family name (22 Nov 2026): Commissioner, Geist, Google Sans, IBM Plex Sans, Inter Tight, ...
+export const FONT_NAMES = ['commissioner', 'geist', 'google-sans', 'plex', 'inter-tight', 'jetbrains', 'lato', 'literata', 'noto', 'roboto', 'zen-maru'] as const
 
 export function skinSuggestions(text: string, start: number, cursor: number, skins: readonly string[], oneClick = true, fonts = false): Suggestion[] {
   const head = /^\s*\/skin\s+/i.exec(text)

@@ -6,7 +6,8 @@ official mod colours and keeps the skin name in Claude's mod store. Everything b
 ## The risk, in plain words
 
 To reach Claude's whole window, the full flavour needs one click on Claude's own menu item **Developer > Enable Main Process
-Debugger**. That click opens a debugger port on your Mac, `127.0.0.1:9229`. The debugger has no password.
+Debugger**. That click opens a debugger port on your Mac: `127.0.0.1:6665` on newer Claude (the menu item shows
+`localhost:6665`), `127.0.0.1:9229` on older Claude. The debugger has no password.
 
 While the port is open, any program on this Mac, under any user account, can run code inside Claude. Other machines
 cannot reach it, and nothing from the internet can.
@@ -51,7 +52,7 @@ comfortable with this, do not use it.
 - Before asking for the click, checks Claude's code signature on disk and on the running process. If either check
   fails, it refuses. Later helper commands check the recorded Claude process, its start time and the helper's version;
   they do not repeat the signature check.
-- Refuses a click run if port 9229 is already open. Two `skin-auto.mjs` runs never overlap (a lock on local port 47619),
+- Refuses a click run if the debugger port is already open. Two `skin-auto.mjs` runs never overlap (a lock on local port 47619),
   a lock `skin.mjs` run directly does not take (see above); helper commands started by `/skin` wait up to 20 seconds
   for it before refusing.
 - Before sending anything, checks that the process listening on the port is that same signed Claude, listening on
@@ -65,7 +66,7 @@ comfortable with this, do not use it.
   link or font file is accepted. The header sheet itself is about 1.3 KB; the checker refuses any type slot (header
   sheet plus font parts) over 4,608 bytes. It is off until you run `/skin type on`.
 - Fonts (optional) are small fixed rule sets, each checked text for text: exact selectors written into the code, one of
-  ten font names from a fixed table (no quotes, no font file, no link), sizes and weights from fixed tables. The helper
+  eleven font names from a fixed table (no quotes, no font file, no link), sizes and weights from fixed tables. The helper
   only joins these checked parts in a fixed order; the whole slot is at most 4,608 bytes (4.5 KB). Off until you choose a font.
 - Clears the menu tick when it closes the debugger and checks that it worked; if not, it tells you not to click the
   item and to quit and reopen Claude.
@@ -105,4 +106,5 @@ Use GitHub's private vulnerability reporting on this repository (the **Security*
 Please do not post details in a public issue. Include the Claude version, the macOS version, what you ran, and the
 relevant log entry (read it first and remove anything private).
 
-If a run leaves port 9229 open: quit and reopen Claude. `lsof -nP -iTCP:9229 -sTCP:LISTEN` should then print nothing.
+If a run leaves the debugger port open: quit and reopen Claude. `lsof -nP -iTCP:6665,9229 -sTCP:LISTEN` should then print
+nothing.

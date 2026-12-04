@@ -206,7 +206,7 @@ function bare(l) { return l.replace(/^\[\+[\d.]+s\]( err\|)? /, '').replace(/^\[
 export function stepPath(s) {
   const o = `${s.output}\n${s.marks ?? ''}`
   if (s.via.startsWith('debugger')) {
-    if (/debugger port seen|DOOR_MS|Port 9229 closed and confirmed|seen open/.test(o)) return `${s.via} (the debugger opened)`
+    if (/debugger port seen|DOOR_MS|Port \d{4,5} closed and confirmed|seen open/.test(o)) return `${s.via} (the debugger opened)`
     // Refused on the command line (a retired name, say): the debugger way was only the guess for a bare name.
     if (s.exitCode === 2 && !/READY_TO_TICK|DISCLOSED/.test(o)) return 'none (refused before anything ran)'
     if (/READY_TO_TICK/.test(o)) return `${s.via} (asked for the click; ${/Time is up/.test(o) ? 'no click came in time' : 'the debugger opening was not confirmed'})`
@@ -220,7 +220,7 @@ const helperLine = (s) => { const l = meaningful(s.output).find((x) => /^helper:
 const opened = (s) => s.via.startsWith('debugger') && /READY_TO_TICK|DISCLOSED|debugger port seen|DOOR_MS/.test(`${s.output}\n${s.marks ?? ''}`)
 // The run's milestones and final report lines, noted from every raw line even when the kept output is cut, so the path,
 // the port blame and the summary never depend on what fitted.
-export const MARK = /^(READY_TO_TICK|DISCLOSED|PORT_SEEN|DEFERRED_CHECKS)$|debugger port seen|DOOR_MS: \d{1,7}$|Port 9229 closed and confirmed|seen open|Time is up|No colour helper is running|helper: none \(already clean\)|^PORT_STATE: (open|closed|unknown)$|^RESULT: (ok|failed|refused)$|^stopped by (SIGINT|SIGTERM|SIGHUP)$|^ended by (SIGINT|SIGTERM|SIGHUP|SIGKILL|SIGQUIT|SIGABRT|SIGSEGV|SIGBUS|SIGPIPE)$/
+export const MARK = /^(READY_TO_TICK|DISCLOSED|PORT_SEEN|DEFERRED_CHECKS)$|debugger port seen|DOOR_MS: \d{1,7}$|Port \d{4,5} closed and confirmed|seen open|Time is up|No colour helper is running|helper: none \(already clean\)|^PORT_STATE: (open|closed|unknown)$|^RESULT: (ok|failed|refused)$|^stopped by (SIGINT|SIGTERM|SIGHUP)$|^ended by (SIGINT|SIGTERM|SIGHUP|SIGKILL|SIGQUIT|SIGABRT|SIGSEGV|SIGBUS|SIGPIPE)$/
 // The milestones, kept while every raw line goes by: each marker word once (in the order first seen) plus the latest
 // port state and result. Only fixed words and fixed values are kept (never a whole line), so a milestone can never carry
 // part of a secret, and the list can never fill up and lose the final port state.
@@ -289,10 +289,10 @@ export function outcome(rec) {
   else what = `FAILED (${rec.exitCode === null || rec.exitCode === undefined ? 'no exit code' : `exit ${rec.exitCode}`}): ${why()}`
   // A run is only blamed for the port when it asked for the debugger.
   const touched = rec.steps.some(opened)
-  const port = rec.portAfter === 'closed' ? (rec.portBefore === 'open' ? 'Port 9229 is now closed (it was open before)' : 'Port 9229 closed')
-    : rec.portAfter === 'open' ? (!touched ? `Port 9229 is open, but this run did not open it${rec.portBefore === 'open' ? ' (it was already open before)' : ''}`
-      : rec.portBefore === 'open' ? 'Port 9229 still OPEN after this run' : 'Port 9229 LEFT OPEN')
-    : touched ? 'Port 9229 state unclear afterwards (no clear answer)' : 'Port 9229 not checked clearly; this run did not open it'
+  const port = rec.portAfter === 'closed' ? (rec.portBefore === 'open' ? 'Debugger port is now closed (it was open before)' : 'Debugger port closed')
+    : rec.portAfter === 'open' ? (!touched ? `Debugger port is open, but this run did not open it${rec.portBefore === 'open' ? ' (it was already open before)' : ''}`
+      : rec.portBefore === 'open' ? 'Debugger port still OPEN after this run' : 'Debugger port LEFT OPEN')
+    : touched ? 'Debugger port state unclear afterwards (no clear answer)' : 'Debugger port not checked clearly; this run did not open it'
   return `${rec.command}: ${what.replace(/[\s.;:]+$/, '')}. ${port}.`
 }
 
@@ -337,9 +337,9 @@ export function formatEntry(rec, home) {
     `tool: ${field(rec.tool)}`,
     `claude: running ${field(running ?? 'not reported by this run')}; installed ${field(rec.claudeVersion)}; Appearance setting: ${field(rec.appearance)}; Mac: ${field(rec.mac)} (installed version, Appearance and Mac read just after the run)`,
     `preset: ${rec.preset ? field(`${rec.preset.name} (${MODE_WORDS[rec.preset.mode] ?? rec.preset.mode})`) : 'none'}`,
-    `port 9229 before: ${field(rec.portBefore)} (checked as the run started; unknown when the run ended before the check answered)`,
+    `debugger port before: ${field(rec.portBefore)} (checked as the run started; unknown when the run ended before the check answered)`,
     `path: ${field(stepPath(step))}`,
-    `port 9229 after: ${field(rec.portAfter)} (the tool's own last check)`,
+    `debugger port after: ${field(rec.portAfter)} (the tool's own last check)`,
     `result: ${field(rec.result)}`,
     `exit code: ${rec.exitCode}`,
     `duration: ${(rec.ms / 1000).toFixed(2)} s`,

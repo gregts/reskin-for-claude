@@ -28,7 +28,9 @@ async function loadSkin() {
 
 test('socketOwner: ok only when every connection of ours ends inside the checked process', () => {
   const r = (out, status = 0) => ({ status, out, err: '', failed: false })
-  assert.deepEqual(socketOwner(r('p1\nf20\nn127.0.0.1:50001->127.0.0.1:9229\n'), r('p9\nf30\nn127.0.0.1:9229->127.0.0.1:50001\nf31\nn127.0.0.1:9229->127.0.0.1:50077\n')), { ok: true })
+  assert.deepEqual(socketOwner(r('p1\nf20\nn127.0.0.1:50001->127.0.0.1:9229\n'), r('p9\nf30\nn127.0.0.1:9229->127.0.0.1:50001\nf31\nn127.0.0.1:9229->127.0.0.1:50077\n'), 9229), { ok: true }) // older Claude's port, named
+  assert.deepEqual(socketOwner(r('p1\nn127.0.0.1:50001->127.0.0.1:6665\n'), r('p9\nn127.0.0.1:6665->127.0.0.1:50001\n')), { ok: true }) // newer Claude's port, the default
+  assert.equal(socketOwner(r('p1\nn127.0.0.1:50001->127.0.0.1:9229\n'), r('p9\nn127.0.0.1:9229->127.0.0.1:50001\n'), 6665).ok, false, 'a connection on the other port does not count')
   assert.equal(socketOwner(r('p1\nn127.0.0.1:50001->127.0.0.1:9229\nn127.0.0.1:50002->127.0.0.1:9229\n'), r('p9\nn127.0.0.1:9229->127.0.0.1:50001\n')).ok, false, 'one connection ends elsewhere')
   assert.equal(socketOwner(r('', 1), r('p9\nn127.0.0.1:9229->127.0.0.1:50001\n')).ok, false, 'no connection of ours')
   assert.equal(socketOwner(r('p1\nn127.0.0.1:50001->127.0.0.1:9229\n'), r('', 1)).ok, false, 'Claude holds none')

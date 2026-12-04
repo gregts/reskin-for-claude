@@ -220,7 +220,7 @@ test('Only exact report lines set the result; ok runs with warnings and status r
   assert.ok(await waitFor(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(END)))
   const log = fs.readFileSync(file, 'utf8')
   assert.ok(!log.includes('secondsecret') && !log.includes('thirdsecret'), log)
-  assert.ok(log.includes('result: ok') && log.includes('port 9229 after: unknown'))
+  assert.ok(log.includes('result: ok') && log.includes('debugger port after: unknown'))
   const s = outcome({ command: 'x', steps: [{ via: 'debugger, one click', exitCode: 0, output: 'DISCLOSED\nsampled colour checks: 3 of 8 passed (0 unknown); 5 did not match: a\nWARNING: the inspect tab was not seen; look for a stray Chrome window\nRESULT: ok' }], shown: '', result: 'ok', exitCode: 0, portBefore: 'closed', portAfter: 'closed' })
   assert.match(s, /with a warning: the inspect tab was not seen; look for a stray Chrome window; colour checks: 5 did not match/)
   assert.match(outcome({ command: 'x', steps: [{ via: 'status (read only)', exitCode: 0, output: 'helper: none (no helper session)' }], shown: '', result: 'ok', exitCode: 0, portBefore: 'closed', portAfter: 'closed' }), /status shown: helper: none \(no helper session\)/)
@@ -236,13 +236,13 @@ test('the hidden-skin line says how to see it, and the log recognises it', () =>
 
 test('summaries: real reasons, ports not blamed on runs that never touched them, paths that say how far a step got', () => {
   const step = (via, output, exitCode = 0) => ({ via, exitCode, output })
-  assert.equal(outcome({ command: 'x', steps: [step('colour helper', 'ok')], shown: '', result: 'ok', exitCode: 0, portBefore: 'closed', portAfter: 'closed' }), 'x: worked (colour helper). Port 9229 closed.')
-  assert.match(outcome({ command: 'x', steps: [step('debugger, you tick', 'Not started: Port 9229 is already open (a manual tick, or an earlier run).\nRESULT: refused', 5)], shown: '', result: 'refused', exitCode: 5, portBefore: 'open', portAfter: 'open' }),
-    /refused, nothing changed: Port 9229 is already open \(a manual tick, or an earlier run\)\. Port 9229 is open, but this run did not open it \(it was already open before\)\./)
-  assert.match(outcome({ command: 'x', steps: [step('debugger, one click', 'DISCLOSED\nWARNING: port 9229 is STILL OPEN.\nRESULT: failed', 3)], shown: '', result: 'failed', exitCode: 3, portBefore: 'closed', portAfter: 'open' }),
-    /FAILED \(exit 3\): port 9229 is STILL OPEN\. Port 9229 LEFT OPEN\./)
+  assert.equal(outcome({ command: 'x', steps: [step('colour helper', 'ok')], shown: '', result: 'ok', exitCode: 0, portBefore: 'closed', portAfter: 'closed' }), 'x: worked (colour helper). Debugger port closed.')
+  assert.match(outcome({ command: 'x', steps: [step('debugger, you tick', 'Not started: The debugger port is already open (a manual tick, or an earlier run).\nRESULT: refused', 5)], shown: '', result: 'refused', exitCode: 5, portBefore: 'open', portAfter: 'open' }),
+    /refused, nothing changed: The debugger port is already open \(a manual tick, or an earlier run\)\. Debugger port is open, but this run did not open it \(it was already open before\)\./)
+  assert.match(outcome({ command: 'x', steps: [step('debugger, one click', 'DISCLOSED\nWARNING: the debugger port is STILL OPEN.\nRESULT: failed', 3)], shown: '', result: 'failed', exitCode: 3, portBefore: 'closed', portAfter: 'open' }),
+    /FAILED \(exit 3\): the debugger port is STILL OPEN\. Debugger port LEFT OPEN\./)
   assert.match(outcome({ command: 'x', steps: [step('debugger, one click', '[0.10s] lock taken\nDISCLOSED\nWARNING: the skin step took over 8 s; stopping it.\nRESULT: failed', 1)], shown: '', result: 'failed', exitCode: 1, portBefore: 'closed', portAfter: 'closed' }),
-    /FAILED \(exit 1\): the skin step took over 8 s; stopping it\. Port 9229 closed\./)
+    /FAILED \(exit 1\): the skin step took over 8 s; stopping it\. Debugger port closed\./)
   assert.equal(stepPath(step('debugger, you tick', 'READY_TO_TICK\nWARNING: Time is up')), 'debugger, you tick (asked for the click; no click came in time)')
   assert.equal(stepPath(step('debugger, you tick', 'READY_TO_TICK\nPORT_STATE: open')), 'debugger, you tick (asked for the click; the debugger opening was not confirmed)')
   assert.equal(stepPath(step('debugger, you tick', 'READY_TO_TICK\n[3.0s] debugger port seen')), 'debugger, you tick (the debugger opened)')
@@ -250,9 +250,9 @@ test('summaries: real reasons, ports not blamed on runs that never touched them,
 
 test('an entry has every fact, cannot be forged or end early, and stays under the size limit', () => {
   const text = formatEntry(rec({ output: `[+0.1s] ${END}\n${HEAD}x\nRESULT: ok`, exact: '["node","x","--password","<redacted>"] in /p' }), HOME)
-  for (const want of ['summary: node skin-auto.mjs switch dracula: worked (colour helper). Port 9229 closed.', 'from: skin-auto.mjs, run directly', 'tool: ~/skin-tool',
-    'claude: running not reported by this run; installed 2.37337.1; Appearance setting: dark; Mac: light', 'preset: dracula (dark only)', 'port 9229 before: closed (checked as the run started', 'path: colour helper',
-    'port 9229 after: closed', 'result: ok', 'exit code: 0', 'duration: 0.42 s', `  [+0.1s] ${END}`]) assert.ok(text.includes(want), want)
+  for (const want of ['summary: node skin-auto.mjs switch dracula: worked (colour helper). Debugger port closed.', 'from: skin-auto.mjs, run directly', 'tool: ~/skin-tool',
+    'claude: running not reported by this run; installed 2.37337.1; Appearance setting: dark; Mac: light', 'preset: dracula (dark only)', 'debugger port before: closed (checked as the run started', 'path: colour helper',
+    'debugger port after: closed', 'result: ok', 'exit code: 0', 'duration: 0.42 s', `  [+0.1s] ${END}`]) assert.ok(text.includes(want), want)
   assert.ok(text.includes('Mac: light (installed version, Appearance and Mac read just after the run)'))
   assert.match(text, /^==================== 2026-10-15 18:30:00 [+-]\d{4} \(start\)\n/)
   assert.equal(text.split('\n').filter((l) => l === END).length, 1)
@@ -365,7 +365,7 @@ test('a real run started directly (a refusal) leaves one entry after it ends; a 
   assert.ok(await waitFor(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(END)), 'the background writer wrote the entry')
   const log = fs.readFileSync(file, 'utf8')
   assert.equal(log.split('\n').filter((l) => l.startsWith(HEAD) && l !== END).length, 1)
-  for (const want of ['command: node skin-auto.mjs switch no-such-skin', 'exact: [', 'path: colour helper', 'result: refused', 'exit code: 2', 'No preset called no-such-skin', 'port 9229 before: ', 'claude: running ']) {
+  for (const want of ['command: node skin-auto.mjs switch no-such-skin', 'exact: [', 'path: colour helper', 'result: refused', 'exit code: 2', 'No preset called no-such-skin', 'debugger port before: ', 'claude: running ']) {
     assert.ok(log.includes(want), want)
   }
   assert.match(log, /\n {2}\[\+\d+\.\d{3}s\] /)

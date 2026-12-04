@@ -258,17 +258,17 @@ describe('log safety, part 4', () => {
 describe('summary line', () => {
   const tickStep = (output: string, exitCode = 0): Step => ({ argv: ['node', 'skin-auto.mjs', 'tick', 'dracula'], via: 'debugger, you tick', exitCode, ms: 9000, output })
   test('says what happened, for each kind of run', () => {
-    expect(outcome(rec())).toBe('/skin dracula: worked (colour helper). Port 9229 closed.')
+    expect(outcome(rec())).toBe('/skin dracula: worked (colour helper). Debugger port closed.')
     expect(outcome(rec({ command: '/skin tokyo-night day', steps: [], result: 'refused', exitCode: null, shown: 'One skin name at a time, for example /skin dracula.' })))
-      .toBe('/skin tokyo-night day: refused before anything ran: One skin name at a time, for example /skin dracula. Port 9229 closed.')
+      .toBe('/skin tokyo-night day: refused before anything ran: One skin name at a time, for example /skin dracula. Debugger port closed.')
     expect(outcome(rec({ steps: [{ ...SWITCH, output: HIDDEN_OUT }] }))).toContain('applied, but not visible: the skin is light only and Claude was showing dark')
-    expect(outcome(rec({ steps: [], result: 'failed', exitCode: null, shown: 'No skins found in /tool/presets.' }))).toBe('/skin dracula: FAILED before the tool ran: No skins found in /tool/presets. Port 9229 closed.')
+    expect(outcome(rec({ steps: [], result: 'failed', exitCode: null, shown: 'No skins found in /tool/presets.' }))).toBe('/skin dracula: FAILED before the tool ran: No skins found in /tool/presets. Debugger port closed.')
   })
   test('a failure gives its real reason, not just its exit code', () => {
-    const shown = 'The skin step failed (exit 3).\nBut the job failed: Claude refused part of it\nWARNING: port 9229 is STILL OPEN. Untick Developer > Enable Main Process Debugger now, or quit Claude.'
-    const s = outcome(rec({ steps: [tickStep('[+3.000s] debugger port seen: stop clicking\nWARNING: port 9229 is STILL OPEN.', 3)], result: 'failed', exitCode: 3, shown, portAfter: 'open' }))
-    expect(s).toContain('FAILED (exit 3): port 9229 is STILL OPEN') // the last real warning
-    expect(s).toContain('Port 9229 LEFT OPEN')
+    const shown = 'The skin step failed (exit 3).\nBut the job failed: Claude refused part of it\nWARNING: the debugger port is STILL OPEN. Untick Developer > Enable Main Process Debugger now, or quit Claude.'
+    const s = outcome(rec({ steps: [tickStep('[+3.000s] debugger port seen: stop clicking\nWARNING: the debugger port is STILL OPEN.', 3)], result: 'failed', exitCode: 3, shown, portAfter: 'open' }))
+    expect(s).toContain('FAILED (exit 3): the debugger port is STILL OPEN') // the last real warning
+    expect(s).toContain('Debugger port LEFT OPEN')
     const up = outcome(rec({ steps: [tickStep('READY_TO_TICK\nWARNING: Time is up (60 s) and nothing was applied.', 4)], result: 'failed', exitCode: 4, shown: 'Time is up and nothing was applied. To try again, run the same command.' }))
     expect(up).toContain('Time is up')
     const slow = outcome(rec({ steps: [tickStep('[0.10s] lock taken\nREADY_TO_TICK\nWARNING: the skin step took over 8 s; stopping it.', 1)], result: 'failed', exitCode: 1, shown: 'The skin step failed (exit 1).\nlock taken' }))
@@ -276,7 +276,7 @@ describe('summary line', () => {
   })
   test('a run that never touched an already open port is not blamed for it', () => {
     const s = outcome(rec({ portBefore: 'open', portAfter: 'open' }))
-    expect(s).toContain('Port 9229 is open, but this run did not open it (it was already open before)')
+    expect(s).toContain('Debugger port is open, but this run did not open it (it was already open before)')
     expect(s).not.toContain('LEFT OPEN')
     expect(outcome(rec({ steps: [tickStep('READY_TO_TICK\ndebugger port seen', 3)], result: 'failed', exitCode: 3, portBefore: 'open', portAfter: 'open', shown: 'x' }))).toContain('still OPEN after this run')
     expect(outcome(rec({ portBefore: 'open', portAfter: 'closed' }))).toContain('now closed (it was open before)')
@@ -291,7 +291,7 @@ describe('summary line', () => {
   test('the path says how far each step got', () => {
     expect(stepPath({ via: 'debugger, one click', exitCode: 2, output: 'The skin verc was retired.\nPORT_STATE: unknown' })).toBe('none (refused before anything ran)') // the Air look, 6 Nov 2026
     expect(stepPath({ via: 'debugger, you tick', exitCode: 2, output: 'READY_TO_TICK' })).toContain('asked for the click')
-    expect(stepPath({ via: 'debugger, you tick', exitCode: 5, output: 'Not started: Port 9229 is already open' })).toBe('debugger, you tick (stopped before the debugger was asked for)')
+    expect(stepPath({ via: 'debugger, you tick', exitCode: 5, output: 'Not started: The debugger port is already open' })).toBe('debugger, you tick (stopped before the debugger was asked for)')
     expect(stepPath({ via: 'debugger, you tick', exitCode: 4, output: 'READY_TO_TICK\nWARNING: Time is up' })).toBe('debugger, you tick (asked for the click; no click came in time)')
     expect(stepPath({ via: 'debugger, you tick', exitCode: 130, output: 'READY_TO_TICK\nPORT_STATE: open' })).toBe('debugger, you tick (asked for the click; the debugger opening was not confirmed)')
     expect(stepPath({ via: 'debugger, you tick', exitCode: 0, output: 'READY_TO_TICK\n[3.0s] debugger port seen: stop clicking' })).toBe('debugger, you tick (the debugger opened)')
@@ -302,13 +302,13 @@ describe('summary line', () => {
 describe('entries', () => {
   test('an entry holds every fact, its raw output cannot end it early, and it reads back', () => {
     const text = formatEntry(rec({ steps: [{ ...SWITCH, output: `${SWITCH.output}\n[+0.2s] ${END}\n${HEAD}fake` }] }), HOME)
-    for (const want of ['summary: /skin dracula: worked (colour helper). Port 9229 closed.', 'command: /skin dracula', 'from: /skin mod 0.6.0', 'tool: ~/skin-tool',
-      'claude: running 2.37337.1; installed 2.37337.1; Appearance setting: dark; Mac: dark', 'preset: dracula (dark only)', 'port 9229 before: closed', 'path: colour helper',
-      'port 9229 after: closed', 'result: ok', 'exit code: 0', 'duration: 0.61 s', '--- step 1: ["/opt/homebrew/bin/node","~/skin-tool/skin-auto.mjs","switch","dracula"] (exit 0, 0.42 s)',
+    for (const want of ['summary: /skin dracula: worked (colour helper). Debugger port closed.', 'command: /skin dracula', 'from: /skin mod 0.6.0', 'tool: ~/skin-tool',
+      'claude: running 2.37337.1; installed 2.37337.1; Appearance setting: dark; Mac: dark', 'preset: dracula (dark only)', 'debugger port before: closed', 'path: colour helper',
+      'debugger port after: closed', 'result: ok', 'exit code: 0', 'duration: 0.61 s', '--- step 1: ["/opt/homebrew/bin/node","~/skin-tool/skin-auto.mjs","switch","dracula"] (exit 0, 0.42 s)',
       '  [+0.100s] Skin dracula applied', '--- shown in chat']) expect(text).toContain(want)
     expect(text.startsWith(`${HEAD}2026-10-15 18:30:00 +0200 (start)\n`)).toBe(true)
     expect(text.endsWith(`${END}\n`)).toBe(true)
-    expect(parseLog(text + text)).toEqual([{ when: '2026-10-15 18:30:00 +0200', summary: '/skin dracula: worked (colour helper). Port 9229 closed.' }, { when: '2026-10-15 18:30:00 +0200', summary: '/skin dracula: worked (colour helper). Port 9229 closed.' }])
+    expect(parseLog(text + text)).toEqual([{ when: '2026-10-15 18:30:00 +0200', summary: '/skin dracula: worked (colour helper). Debugger port closed.' }, { when: '2026-10-15 18:30:00 +0200', summary: '/skin dracula: worked (colour helper). Debugger port closed.' }])
     expect(text).not.toContain(EM)
   })
   test('pasted line breaks cannot forge entries; huge commands, chat text and preset names are capped or escaped', () => {
@@ -416,8 +416,8 @@ test('every /skin run appends one entry with the facts, timed raw output, and no
   const a = w.appends[0]!
   expect(a.argv).toEqual(['/bin/sh', '-c', APPEND_SH, 'sh', `${HOME}/Library/Logs/Reskin`, String(LOG_MAX_BYTES), String(ENTRY_MAX_BYTES)]) // the locked writer
   for (const want of ['command: /skin tokyo-night-day', 'from: /skin mod 9.9.9', 'claude: running 2.37337.1; installed 2.37337.1; Appearance setting: dark; Mac: dark',
-    'preset: tokyo-night-day (light only)', 'port 9229 before: closed', 'path: colour helper', 'port 9229 after: closed', 'result: ok', 'exit code: 0',
-    'summary: /skin tokyo-night-day: applied, but not visible: the skin is light only and Claude was showing dark. Port 9229 closed.',
+    'preset: tokyo-night-day (light only)', 'debugger port before: closed', 'path: colour helper', 'debugger port after: closed', 'result: ok', 'exit code: 0',
+    'summary: /skin tokyo-night-day: applied, but not visible: the skin is light only and Claude was showing dark. Debugger port closed.',
     '--- step 1: ["/opt/homebrew/bin/node","/tool/skin-auto.mjs","switch","tokyo-night-day","--lock-wait=20000"]', '--- shown in chat', '  Skin tokyo-night-day is on, but you cannot see it yet']) expect(a.stdin).toContain(want)
   expect(a.stdin).toMatch(/\n {2}\[\+\d+\.\d{3}s\] Skin tokyo-night-day applied by the colour helper\./) // quick runs are timed too
   expect(a.stdin).not.toContain('SECRET')
@@ -428,7 +428,7 @@ test('a confusing run with no record now leaves entries that tell the story', OP
   const w = world(on, {
     lsof: () => [0, 'Claude 7305 user 40u IPv4 TCP 127.0.0.1:9229 (LISTEN)'],
     switchOut: [5, 'No colour helper is running in this Claude (no helper session), so nothing was changed.\nPORT_STATE: open\nRESULT: refused'],
-    tickOut: [5, 'Not started: Port 9229 is already open (a manual tick, or an earlier run). Untick Developer > Enable Main Process Debugger or quit Claude, then try again. Nothing was changed.\nPORT_STATE: open\nRESULT: refused'],
+    tickOut: [5, 'Not started: The debugger port is already open (a manual tick, or an earlier run). Untick Developer > Enable Main Process Debugger or quit Claude, then try again. Nothing was changed.\nPORT_STATE: open\nRESULT: refused'],
   })
   await $.session.start({ cwd: '/p', surface: 'desktop', isInteractive: true })
   await $.command.run(cmd('tokyo-night day'))
@@ -437,10 +437,10 @@ test('a confusing run with no record now leaves entries that tell the story', OP
   await settle(() => w.appends.length > 1)
   const [two, open] = w.appends.map(x => x.stdin)
   expect(two).toContain('summary: /skin tokyo-night day: refused before anything ran: One skin name at a time')
-  expect(two).toContain('Port 9229 is open, but this run did not open it (it was already open before)')
-  expect(open).toContain('summary: /skin tokyo-night-day: refused, nothing changed: Port 9229 is already open (a manual tick, or an earlier run)')
+  expect(two).toContain('Debugger port is open, but this run did not open it (it was already open before)')
+  expect(open).toContain('summary: /skin tokyo-night-day: refused, nothing changed: The debugger port is already open (a manual tick, or an earlier run)')
   expect(open).toContain('path: colour helper (none running), then debugger, you tick (stopped before the debugger was asked for)')
-  expect(open).toContain('port 9229 before: open')
+  expect(open).toContain('debugger port before: open')
   expect(open).not.toContain('LEFT OPEN')
 })
 
@@ -450,8 +450,8 @@ test("the after-reading is the tool's own last port check, not a later look", OP
   await $.command.run(cmd('dracula'))
   await settle(() => w.appends.length > 0)
   const e = w.appends[0]!.stdin
-  expect(e).toContain("port 9229 after: closed (the tool's own last check)")
-  expect(e).toContain('Port 9229 is now closed (it was open before)')
+  expect(e).toContain("debugger port after: closed (the tool's own last check)")
+  expect(e).toContain('Debugger port is now closed (it was open before)')
 })
 
 test('a secret the tool printed never reaches the chat, the saved chat text or the summary', OPTS, async ($, on) => {
@@ -470,7 +470,7 @@ test('a cut in the kept output never loses the tool\'s own port check', OPTS, as
   await $.command.run(cmd('dracula'))
   await settle(() => w.appends.length > 0)
   const e = w.appends[0]!.stdin
-  expect(e).toContain("port 9229 after: closed (the tool's own last check)")
+  expect(e).toContain("debugger port after: closed (the tool's own last check)")
   expect(e).toContain('milestones: PORT_STATE: closed | RESULT: ok')
 })
 

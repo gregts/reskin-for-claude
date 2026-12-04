@@ -11,7 +11,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Script, createContext } from 'node:vm'
 import { EventEmitter } from 'node:events'
-import { TICK, TICK_HINT, REOPENED_WARNING, secondLook, claudePidOf, debuggerClosedLine, guardScript, parseListener, tcpProbe } from '../skin-lib.mjs'
+import { TICK, TICK_HINT, REOPENED_WARNING, secondLook, waitForTickEach, claudePidsState, claudePortState, claudePidOf, debuggerClosedLine, guardScript, parseListener, tcpProbe } from '../skin-lib.mjs'
 
 const tool = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const skinSrc = readFileSync(path.join(tool, 'skin.mjs'), 'utf8')
@@ -59,7 +59,11 @@ test('P1 numbers: 50 ms probes, the window unchanged', () => {
   assert.equal(TICK.probeMs, 50)
   assert.equal(TICK.windowMs, 60_000)
   assert.match(skinSrc, /pollMs: TICK\.probeMs/)
-  assert.match(skinSrc, /portNow: \(\) => tcpProbe\(\{ port: PORT, host: HOST \}\)/)
+  assert.match(skinSrc, /check: async \(port\) => \{\s*const st = await probeDebugPorts\(\{ host: HOST, ports: \[port\] \}\)/)
+  assert.match(skinSrc, /ports: watchPorts,/) // every port, each in its own loop
+  // Only Claude's own listener counts as the click: a stranger's port is "not yet" for this poll, never locked.
+  assert.match(skinSrc, /if \(l === 'none' \|\| l\.pid !== claudePid\) return null/)
+  assert.match(skinSrc, /if \(waited\.result === 'open'\) lockPort\(waited\.port\.port\)/)
 })
 
 test('listener and Claude pid parsing: only clean answers count', () => {
@@ -80,9 +84,9 @@ test('P2 order inside the skin step: slow checks, then ready, then the wait, the
   const at = (s) => { const i = fn.indexOf(s); assert.ok(i > 0, s); return i }
   assert.ok(at("claudePidOf(run('/bin/ps'") < at("console.log('CHILD_READY')"))
   assert.ok(at("'--verify', `-R=${REQUIREMENT}`, String(claudePid)") < at("console.log('CHILD_READY')"), 'running Claude signature checked before ready')
-  assert.ok(at("console.log('CHILD_READY')") < at('await waitForTick('))
-  assert.ok(at('await waitForTick(') < at("console.log('PORT_SEEN')"))
-  assert.ok(at('const owner = checkOwnerFast(claudePid)') < at('const connecting = connect(() => deadline)'), 'owner check runs alongside the connect')
+  assert.ok(at("console.log('CHILD_READY')") < at('await waitForTickEach('))
+  assert.ok(at('await waitForTickEach(') < at("console.log('PORT_SEEN')"))
+  assert.ok(at('const owner = checkOwnerFast(claudePid)') < at('const connecting = connect(() => deadline, claudePid)'), 'owner check runs alongside the connect')
   assert.ok(at('[first, conn] = await Promise.all([owner, connecting])') < at('conn.evaluate(IDENTIFY)'), 'nothing is evaluated before the owner check passed')
   assert.ok(at("process.stdin.on('end', () => { parentGone = true })") < at("console.log('CHILD_READY')"), 'bound to the run that started it')
 })
@@ -162,16 +166,15 @@ test('P5: the debugger line names the measured time and says what it measures', 
   assert.match(skinSrc, /const opened = seenAt \?\? Date\.now\(\)/)
 })
 
-// Live, but safe: needs the real Claude desktop app running here, and port 9229 free. A stand-in program listens on 9229;
-// the skin step must refuse it (it is not Claude) and send it no code at all.
-test('P2 live: a stand-in on port 9229 gets no code, and the skin step stops', async (ctx) => {
+// Live, but safe: needs the real Claude desktop app running here, and port 9229 free. A stand-in program opens 9229
+// while the skin step waits for the tick; it is not Claude, so the step ignores it and sends it no code at all.
+test('P2 live: a stand-in on port 9229 gets no code, and the skin step ignores it', async (ctx) => {
   const ps = spawnSync('/bin/ps', ['-ax', '-o', 'pid=,comm='], { encoding: 'utf8' })
   try { claudePidOf({ status: ps.status, out: ps.stdout }) } catch { return ctx.skip('the Claude desktop app is not running here') }
   const child = spawn(process.execPath, [path.join(tool, 'skin.mjs'), 'apply', path.join(tool, 'presets', 'nord.css'), '--patient', '--wait-open', '--quick'], { stdio: ['pipe', 'pipe', 'pipe'] })
   let out = ''
   child.stdout.on('data', (d) => (out += d))
   child.stderr.on('data', (d) => (out += d))
-  const exited = new Promise((r) => child.on('close', (c) => r(c)))
   for (let i = 0; i < 200 && !out.includes('CHILD_READY') && child.exitCode === null; i++) await new Promise((r) => setTimeout(r, 50))
   if (!out.includes('CHILD_READY')) { child.kill(); return ctx.skip(`the skin step did not get ready here: ${out.trim().slice(0, 200)}`) }
   const s = createServer()
@@ -179,11 +182,9 @@ test('P2 live: a stand-in on port 9229 gets no code, and the skin step stops', a
   s.on('connection', (c) => c.on('data', (d) => got.push(String(d))))
   try { await new Promise((res, rej) => { s.once('error', rej); s.listen(9229, '127.0.0.1', res) }) } catch { child.kill(); return ctx.skip('port 9229 is busy for real') }
   try {
-    const code = await Promise.race([exited, new Promise((r) => setTimeout(() => r('hung'), 10_000))])
-    assert.notEqual(code, 'hung')
-    assert.notEqual(code, 0)
-    assert.match(out, /PORT_SEEN/)
-    assert.match(out, /not the Claude checked before \(\d+\)\. Stopping\. Nothing was sent to that program\./)
+    await new Promise((r) => setTimeout(r, 3000))
+    assert.equal(child.exitCode, null, `the skin step should still be waiting for Claude: ${out.trim().slice(-300)}`)
+    assert.doesNotMatch(out, /PORT_SEEN/)
     assert.ok(!got.join('').includes('Runtime.evaluate'), 'no code was sent to the stand-in')
   } finally { child.kill(); s.close() }
 })
@@ -234,7 +235,7 @@ test('The early look does not push the regular rounds later (absolute schedule)'
 
 test('Guardian B also starts when this run sees the port itself, not only on the skin step\'s word', () => {
   const fn = autoSrc.slice(autoSrc.indexOf('async function tickRun()'), autoSrc.indexOf('function startTickChild()'))
-  assert.match(fn, /if \(\(await tcpProbe\(\)\)\.state === 'open' && !stopping\) \{ portOpenedSeen = true; startGuardianB\(\) \}/)
+  assert.match(fn, /if \(\(await probeDebugPorts\(\)\)\.state === 'open' && \(await portNowAsync\(\)\)\.state === 'open' && !stopping\) \{ portOpenedSeen = true; startGuardianB\(\) \}/)
   assert.ok(fn.indexOf('  parentWatch = setInterval') < fn.indexOf("console.log('READY_TO_TICK')") || fn.indexOf('  parentWatch = setInterval') < fn.indexOf("child.until(['PORT_SEEN']"))
   assert.match(autoSrc, /function startGuardianB\(\) \{\n  if \(guardianB \|\| stopping\) return/)
 })
@@ -250,7 +251,7 @@ test('An explicit failed re-apply fails the run; the door time is read for remov
 test('The port watch never blocks (async probe, one at a time); an opening it saw is never reported as "never opened"', () => {
   const fn = autoSrc.slice(autoSrc.indexOf('async function tickRun()'), autoSrc.indexOf('function startTickChild()'))
   const watch = fn.slice(fn.indexOf('  parentWatch = setInterval'), fn.indexOf('}, 1_000)'))
-  assert.ok(watch.includes('if (watching) return') && watch.includes('await tcpProbe()'), 'single-flight async probe')
+  assert.ok(watch.includes('if (watching) return') && watch.includes('await probeDebugPorts()'), 'single-flight async probe')
   assert.ok(!watch.includes('portNow()'), 'no blocking lsof inside the watch')
   assert.match(autoSrc, /debuggerClosedLine\(report\.doorMs, tickMode && !tickPortSeen && !portOpenedSeen, stillClosedS\)/)
 })
@@ -284,7 +285,7 @@ test('After waiting for the skin child, cleanup checks and closes the port once 
 })
 
 test('A probe that answers after cleanup began starts no guardian; the time limit includes the proof wait', () => {
-  assert.match(autoSrc, /if \(\(await tcpProbe\(\)\)\.state === 'open' && !stopping\)/)
+  assert.match(autoSrc, /if \(\(await probeDebugPorts\(\)\)\.state === 'open' && \(await portNowAsync\(\)\)\.state === 'open' && !stopping\)/)
   assert.match(autoSrc, /function startGuardianB\(\) \{\n  if \(guardianB \|\| stopping\) return/)
   assert.equal(TICK.runLimitMs, 15_000 + TICK.windowMs + TICK.applyMs + TICK.confirmMs + TICK.restoreMs + 20_000)
   assert.ok(TICK.runLimitMs < 180_000)
@@ -389,4 +390,78 @@ test('the debugger line says how long the port stayed closed; the waiting hint n
   assert.ok(!autoSrc.includes('click it once more'))
   // No hint once cleanup began or either watch saw the port.
   assert.ok(autoSrc.includes('const hints = TICK.hintsAtMs.map((ms) => setTimeout(() => { if (!stopping && !portOpenedSeen) console.log(TICK_HINT) }, ms))'))
+})
+
+// ---- Round 7 timing fixes (4 Dec 2026) ----
+test('secondLook: both looks are capped at TICK.lookMs, and the budget counts that cap twice', async () => {
+  const caps = []
+  const looks = [{ state: 'open' }, { state: 'closed' }]
+  await secondLook({ look: (ms) => { caps.push(ms); return looks.shift() }, close: () => {}, sleep: async () => {}, leftMs: TICK.recheckBudgetMs })
+  assert.deepEqual(caps, [TICK.lookMs, TICK.lookMs])
+  assert.equal(TICK.recheckBudgetMs, TICK.recheckMs + 2 * TICK.lookMs + 6_000 + 300 + 700)
+})
+
+const realSleep = (ms) => new Promise((r) => setTimeout(r, ms))
+test('waitForTickEach: a slow lookup on one port does not delay a tick on the other', async () => {
+  let calls = 0
+  const t0 = Date.now()
+  const r = await waitForTickEach({
+    ports: [6665, 9229],
+    check: async (port) => {
+      if (port === 6665) { await realSleep(400); return null } // every look at 6665 is slow
+      calls++
+      return Date.now() - t0 >= 60 ? { state: 'open', port } : null // 9229 opens at 60 ms
+    },
+    sleep: realSleep, windowMs: 2_000, pollMs: 10, hintsAtMs: [],
+  })
+  assert.equal(r.result, 'open')
+  assert.equal(r.port.port, 9229)
+  assert.ok(r.at < 250, `seen after ${r.at} ms, should not wait for the slow 6665 look`)
+  assert.ok(calls >= 3, 'the fast port kept its own pace')
+})
+
+test('waitForTickEach: nothing opens = timeout; stopped = stopped; a thrown check is "not yet"', async () => {
+  const base = { ports: [6665, 9229], sleep: realSleep, windowMs: 80, pollMs: 10, hintsAtMs: [] }
+  assert.equal((await waitForTickEach({ ...base, check: async () => null })).result, 'timeout')
+  assert.equal((await waitForTickEach({ ...base, check: async () => { throw new Error('x') } })).result, 'timeout')
+  assert.equal((await waitForTickEach({ ...base, check: async () => null, stopped: () => true })).result, 'stopped')
+  assert.equal((await waitForTickEach({ ...base, ports: [], check: async () => null })).result, 'timeout')
+})
+
+test('waitForTickEach: an open port found after the window is a late tick (timeout), never open', async () => {
+  const r = await waitForTickEach({ ports: [6665], check: async (port) => { await realSleep(120); return { state: 'open', port } }, sleep: realSleep, windowMs: 50, pollMs: 10, hintsAtMs: [] })
+  assert.equal(r.result, 'timeout')
+  assert.equal(r.late, true)
+})
+
+test('tick wait and cleanup use the round 7 fixes (source)', () => {
+  assert.match(skinSrc, /await waitForTickEach\(\{\n      ports: watchPorts,/)
+  assert.match(skinSrc, /if \(waited\.result === 'open'\) lockPort\(waited\.port\.port\)/)
+  assert.doesNotMatch(skinSrc, /await waitForTick\(\{/)
+  // One deadline over the whole cleanup check, every command included.
+  assert.match(autoSrc, /const runBy = \(until\) => \(cmd, a\) => \{\n  const left = until - Date\.now\(\)\n  if \(left < 50\) return \{ status: null/)
+  assert.match(autoSrc, /const look = \(ms\) => \{ try \{ return ms === undefined \? portNow\(\) : portWithin\(ms\) \}/)
+  // The async watch takes no second listing once Claude is found.
+  assert.match(autoSrc, /if \(\[\.\.\.who\.values\(\)\]\.includes\(true\)\) return claudePortState\(r, /)
+})
+
+// ---- Round 8 fix (4 Dec 2026): every listener pid in one ps lookup ----
+test('claudePidsState: one answer for every pid; gone or unclear is null, never "not Claude"', () => {
+  const B = '/Applications/Claude.app/Contents/MacOS/Claude'
+  const ok = (stdout, status = 0, stderr = '') => ({ status, stdout, stderr })
+  const m = claudePidsState(ok(`  700 /usr/local/bin/node\n  812 ${B}\n`), [700, 812, 900])
+  assert.deepEqual([...m], [[700, false], [812, true], [900, null]])
+  assert.deepEqual([...claudePidsState(ok('', 1), [812])], [[812, null]]) // none listed: all gone
+  assert.deepEqual([...claudePidsState({ status: null, stdout: '', stderr: '', error: new Error('timeout') }, [700, 812])], [[700, null], [812, null]])
+  assert.deepEqual([...claudePidsState(ok(`  812 ${B}\n`, 0, 'ps: odd'), [812])], [[812, null]])
+  assert.deepEqual([...claudePidsState(ok('garbage\n'), [812])], [[812, null]])
+  // A stranger first and Claude second: Claude is still found, so the port is "open".
+  const lsof = ok('p700\nf20\np812\nf31\n')
+  assert.equal(claudePortState(lsof, (p) => m.get(p) ?? null).state, 'open')
+})
+
+test('the capped check looks up every listener in one ps call (source)', () => {
+  assert.match(autoSrc, /claudePidsState\(r\('\/bin\/ps', \['-o', 'pid=,comm=', '-p', pids\.join\(','\)\]\), pids\)/)
+  const fn = autoSrc.slice(autoSrc.indexOf('const portWithin = (ms) => {'), autoSrc.indexOf('const portWithin = (ms) => {') + 700)
+  assert.doesNotMatch(fn, /claudePidState\(/)
 })

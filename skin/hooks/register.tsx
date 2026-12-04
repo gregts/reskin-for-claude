@@ -8,6 +8,8 @@ import { APPEND_SH, BoundedText, Capture, ENTRY_MAX_BYTES, LOG_DIR, LOG_FILE, LO
 import type { LogRecord, PortState, Step } from './log'
 import { ABOUT, CARD, RING_SIZE, cardFacts, cardParagraph, planOf, startResult, startStatus, startSummary, countdownSvg, displayName, listText, modeOf, noHelper, nodeCandidates, nodeMajorOk, isSkinName, parse, skinSuggestions, oneClickOf, fontsOf, argumentHintOf, summary, toolDirCandidates, retiredText, skinAlias, BOTH_ON, CUSTOM_LIGHT_ONLY, lightEnabled } from './logic'
 import type { Preset } from './logic'
+import { FAV_LABEL, FAV_LIMIT_MS, FAV_OPENER, favTickFor, favActionOf, favHolds, favKey, favNeedsHelper, favNow, favOfKey, favOptions, favPickOf, favResultOf, favsOf, favTickOk } from './band'
+import type { FavResult } from './band'
 import { BAND0, FONTS_OPENER, LOCK_WAIT_ARG, LOCK_WAIT_MS, NO_PROOF, OWN_WORK_WAIT_MS, PROOF_TTL_MS, SIDEBAR_OPENER, SIDEBAR_OPTIONS, SKINS_OPENER, STILL_FINISHING, OPENER_LABELS, SHORT_SETUP_BELOW, actionOf, bandStatusOf, bandWord, chipsOf, proofOf, rowState, skinLabel, skinOptions, sidebarDone } from './band'
 import type { Band, BandRow, NowOn, Proof, RowId } from './band'
 
@@ -63,7 +65,7 @@ type Run = { exitCode: number; stdout: string; stderr: string }
 // The steps of one /skin run, for its log entry. The tool is told the mod logs it, so it does not log the step twice.
 type Steps = Step[]
 const TOOL_ENV = { RESKIN_LOG_BY: 'skin-mod' }
-const viaOf = (verb: string) => verb === 'switch' ? 'colour helper' : verb === 'tick' ? 'debugger, you tick' : verb === 'one-click' ? 'debugger, one click' : verb === 'status' ? 'status' : verb === 'check' ? 'health check' : verb === 'type' ? 'type (colour helper)' : verb === 'font' ? 'font (colour helper)' : verb === 'set' ? 'one line (colour helper)' : verb
+const viaOf = (verb: string) => verb === 'switch' ? 'colour helper' : verb === 'tick' ? 'debugger, you tick' : verb === 'one-click' ? 'debugger, one click' : verb === 'status' ? 'status' : verb === 'check' ? 'health check' : verb === 'type' ? 'type (colour helper)' : verb === 'font' ? 'font (colour helper)' : verb === 'set' ? 'one line (colour helper)' : verb === 'fav' ? 'favourite (colour helper)' : verb
 // A tool ended by a signal has no exit code: the step says so (and records exit 1, as the answer always did).
 const ended = (res: { code: number | null; signal?: string | null }) => res.code !== null ? null : res.signal ? `ended by ${res.signal}` : 'ended without an exit code'
 // Timings for the log only: the local clock, so no engine call ever sits between a piece of output and the card.
@@ -148,7 +150,7 @@ async function macMode($: EngineInterface): Promise<'dark' | 'light' | 'unknown'
 // wait is added to its limit. At the (soft) limit the mod stops waiting and says the change is still finishing, but it
 // never ends the child for being slow: the output keeps being drained in the background (a tracked tail) until the tool
 // ends by itself. Only a never-expected LONG_WAIT_MS later is the child ended, as the last resort it always was.
-const HELPER_VERBS = new Set(['switch', 'status', 'check', 'type', 'font', 'set', 'look'])
+const HELPER_VERBS = new Set(['switch', 'status', 'check', 'type', 'font', 'set', 'look', 'fav'])
 async function quick($: EngineInterface, env: Env, args: string[], steps: Steps, via = viaOf(args[0] ?? ''), limitMs = QUICK_LIMIT_MS, opts: { lockWait?: boolean } = {}): Promise<Run> {
   const t = nowOf($)
   const waits = (opts.lockWait ?? true) && HELPER_VERBS.has(args[0] ?? '')
@@ -212,7 +214,7 @@ async function quick($: EngineInterface, env: Env, args: string[], steps: Steps,
 // outcome, and the band's claims read again. Read-only runs (look show, status, check) just end.
 function lateDone($: EngineInterface, env: Env, argv: string[], via: string, t0: number, output: string, stdout: string, code: number | null) {
   const args = argv.slice(env.node.length + 1)
-  if (args[0] === 'status' || args[0] === 'check' || (args[0] === 'look' && args[1] === 'show')) return
+  if (args[0] === 'status' || args[0] === 'check' || (args[0] === 'look' && args[1] === 'show') || (args[0] === 'fav' && args.filter(a => !a.startsWith('--')).length === 1)) return
   const result = resultOf(stdout, code ?? 1)
   const line = bandStatusOf(stdout, '', code ?? 1)
   try { $.ui.toast(`Reskin finished the earlier change (${result}): ${line}`, { timeoutMs: 12_000 }) } catch {}
@@ -418,6 +420,8 @@ export const register: Register = (on, options) => {
       // Once per Claude session: how to get the row back (the card itself is gone now).
       if ((await closeRow($, 'fonts')) === 'closed' && !closeHintShown) { closeHintShown = true; toast($, 'Fonts closed. /skin fonts brings them back.', 6_000) }
     }
+    else if (e.element === FAV_OPENER) { if (!freeNow()) toast($, BUSY_NOTE); else await openRow($, 'favs') }
+    else if (favOfKey(String(e.element)) !== null) await favPress($, favOfKey(String(e.element))!)
     else if (e.element === 'skin-fonts-apply') await applyFonts($, false)
     else if (e.element === 'skin-fonts-reset') await applyFonts($, true)
     return next(e)
@@ -495,7 +499,7 @@ type Found = (tool: string) => void
 type Chosen = (p: LogRecord['preset']) => void
 const said = (text: string, result: string) => ({ text, result })
 // The /skin runs that may change what Claude looks like.
-const changes = (kind: string) => ['apply', 'off', 'remove', 'type', 'font', 'set', 'start'].includes(kind)
+const changes = (kind: string) => ['apply', 'off', 'remove', 'type', 'font', 'set', 'start', 'fav'].includes(kind)
 
 // ---- The appearance band (5 Nov 2026), one operation at a time ----
 // The rule: at most ONE band operation runs at a time (`op`): opening a row (with its read of what is on), Apply, Reset,
@@ -554,7 +558,7 @@ async function setBand($: EngineInterface, on: boolean): Promise<string> {
   if (!ran) return op !== null || isRunning ? BUSY_NOTE : 'The band could not be changed just now. Try again.'
   if (!on) return 'Appearance band off. /skin band on brings it back; /skin fonts still opens the fonts row.'
   void readProof($, true)
-  return 'Appearance band on: Skins, Fonts and Sidebar above the message box. Press one to open its row; nothing changes until you press Apply. /skin band off hides it.'
+  return 'Appearance band on: Skins, Fonts, Sidebar and Favourites 1, 2, 3 above the message box. Skins, Fonts and Sidebar open a row and change nothing until you press Apply; a favourite number in colour puts its whole look on at once. /skin band off hides it.'
 }
 // The remembered on/off: writes go one after another in the order asked, so a slow older write can never land after a
 // newer one. The command does not wait more than LOOKUP_MS for it.
@@ -586,16 +590,32 @@ async function readIfShown($: EngineInterface) {
 // The proof read (`look show`), as the band's operation (quiet: a read the mod starts by itself never shows a note).
 // lockWait: a read the user asked for waits for the tool's run lock like any command; one the mod starts does not.
 function readProof($: EngineInterface, lockWait: boolean): Promise<boolean> {
-  return runOp($, async () => { await applyProof($, await lookShow($, lockWait)) }, true)
+  return runOp($, async () => {
+    await applyProof($, await lookShow($, lockWait))
+    if ((await read($, band)).favs === null) await loadFavs($, lockWait)
+  }, true)
 }
 // One `look show`, bounded (READ_WAIT_MS): its output, or null when it failed or ran out of time. Inside an operation only.
 const READ_WAIT_MS = 15_000
-async function lookShow($: EngineInterface, lockWait: boolean, steps: Steps = []): Promise<string | null> {
+function lookShow($: EngineInterface, lockWait: boolean, steps: Steps = []): Promise<string | null> {
+  return readRun($, ['look', 'show'], 'band (colour helper)', lockWait, steps)
+}
+// Favourites (22 Nov 2026): what each slot holds, as the tool says (`fav`, read-only), into the band. Inside an operation.
+async function loadFavs($: EngineInterface, lockWait: boolean, steps: Steps = []) {
+  const out = await readRun($, ['fav'], 'favourites (read)', lockWait, steps)
+  if (out !== null) await takeFavs($, out)
+}
+async function takeFavs($: EngineInterface, stdout: string) {
+  const f = favsOf(stdout)
+  if (f !== null) await update($, band, x => ({ ...x, favs: f.slots }))
+}
+// One read-only tool run, bounded (READ_WAIT_MS): its output, or null when it failed or ran out of time.
+async function readRun($: EngineInterface, args: string[], via: string, lockWait: boolean, steps: Steps): Promise<string | null> {
   let out: string | null = null
   const work = (async () => {
     const env = await envIn($)
     if (typeof env === 'string') return
-    out = (await quick($, env, ['look', 'show'], steps, 'band (colour helper)', QUICK_LIMIT_MS, { lockWait })).stdout
+    out = (await quick($, env, args, steps, via, QUICK_LIMIT_MS, { lockWait })).stdout
   })().catch(() => {})
   let t: { cancel: () => void } | undefined
   const late = new Promise<'late'>(r => { try { t = $.clock.after(READ_WAIT_MS, () => r('late')) } catch { r('late') } })
@@ -639,10 +659,76 @@ async function openRow($: EngineInterface, row: BandRow) {
     if (typeof env !== 'string') presetNames = (await presetsIn($, env.tool)).map(p => p.name)
     await update($, fontsCard, () => null)
     await update($, band, x => ({
-      ...x, row, rowId: x.rowId + 1, touched: false, checking: 1, status: '', now: null,
+      ...x, row, rowId: x.rowId + 1, touched: false, checking: 1, status: '', now: null, ...(row === 'favs' ? { favView: 'manage' as const } : {}),
       drafts: x.proof === null ? x.drafts : { skin: x.proof.skin === 'unknown' ? x.drafts.skin : x.proof.skin, sidebar: x.proof.sidebar === 'unknown' ? x.drafts.sidebar : x.proof.sidebar },
     }))
     await applyProof($, await lookShow($, true))
+    if (row === 'favs') await loadFavs($, true)
+  })
+}
+
+// ---- Favourites 1, 2, 3 (22 Nov 2026) ----
+// A number on the band: a filled one puts its whole combination on at once (`fav <n>`, through the colour helper only:
+// never a tick, whatever the answer); an empty one opens the Favourites row on that slot. The band's one operation, with
+// the run guard held, logged like every /skin run. The answer shows in the Favourites row: "✓ Now on: favourite <n>" only
+// when the tool proved every part; with no colour helper, the row offers the favourite's own setup tick behind its button.
+async function favPress($: EngineInterface, n: number) {
+  const steps: Steps = []
+  const t0 = nowOf($)
+  const portBefore = portNow($)
+  await runOp($, async () => {
+    // Read afresh every time: another chat may have saved or cleared this slot since the band last read it.
+    await update($, band, x => ({ ...x, favs: null }))
+    await loadFavs($, true, steps)
+    const slot = (await read($, band)).favs?.[n - 1] ?? null
+    await update($, fontsCard, () => null)
+    if (slot === null) {
+      await update($, band, x => ({ ...x, row: 'favs' as const, rowId: x.rowId + 1, favPick: n, favView: 'manage' as const, touched: false, checking: 1, status: '', now: null }))
+      await applyProof($, await lookShow($, true))
+      return
+    }
+    await update($, band, x => ({ ...x, row: 'favs' as const, rowId: x.rowId + 1, favPick: n, favView: 'result' as const, touched: false, busy: true, checking: 0, status: `Putting favourite ${n} on…`, now: null }))
+    isRunning = true
+    let shown = '', result = 'failed', toolDir = 'not looked up'
+    let fav: FavResult | null = null
+    const logPreset: LogRecord['preset'] = slot.skin === 'off' ? null : { name: slot.skin, mode: 'unknown' }
+    try {
+      await clearClaims($)
+      const env = await envIn($)
+      if (typeof env === 'string') { shown = env; result = 'refused'; return }
+      toolDir = env.tool
+      if (logPreset !== null) logPreset.mode = (await presetsIn($, env.tool)).find(p => p.name === slot.skin)?.mode ?? 'unknown'
+      const r = await quick($, env, ['fav', String(n)], steps, 'favourite (colour helper)', FAV_LIMIT_MS)
+      result = resultOf(r.stdout, r.exitCode)
+      fav = favResultOf(r.stdout)
+      shown = bandStatusOf(r.stdout, r.stderr, r.exitCode)
+    } catch (err) {
+      shown = err instanceof StillFinishing ? err.message : `Did not finish: ${(err as Error).message}`
+    } finally {
+      isRunning = false
+      const none = fav?.state === 'refused' && fav.helper === 'none'
+      await update($, band, x => ({ ...x, busy: false, status: none ? favNeedsHelper(n) : fav?.state === 'on' ? `✓ Now on: ${favNow(n)}` : shown, ...(none ? { helper: 'none' } : {}) }))
+      const toolPort = [...(steps.at(-1)?.marks ?? '').matchAll(/PORT_STATE: (open|closed|unknown)$/gm)].at(-1)?.[1] as PortState | undefined
+      void writeLog($, {
+        command: `/skin band (favourite ${n})`, tool: toolDir, preset: logPreset, steps, shown, result,
+        exitCode: steps.at(-1)?.exitCode ?? null, t0, ms: nowOf($) - t0, portBefore, portAfter: toolPort ?? portNow($), portAfterFrom: toolPort ? 'the tool\'s own last check' : 'checked as the run ended',
+      })
+    }
+    // Still the same operation: what is on now, then the chips of the favourite's skin (none for Claude's own colours).
+    const stdout = await lookShow($, false)
+    await applyProof($, stdout)
+    // The chips are the skin the tool says it applied; a later read naming another skin means something changed it since.
+    const applied = fav?.state === 'on' ? fav.skin : null
+    if (applied !== null) {
+      const seen = stdout === null ? 'unknown' : proofOf(stdout).skin
+      if (seen !== 'unknown' && seen !== applied) {
+        await update($, band, x => (x.row !== 'favs' || x.busy || x.favPick !== n ? x : { ...x, status: `Favourite ${n} went on, but the skin has changed since. /skin check shows what is on now.`, now: null }))
+        return
+      }
+      const css = applied === 'off' || toolDir === 'not looked up' ? '' : await within($, $.fs.read(`${toolDir}/presets/${applied}.css`).catch(() => ''), '', LOOKUP_MS)
+      const chips = applied === 'off' ? { light: [] as string[], dark: [] as string[] } : chipsOf(typeof css === 'string' ? css : '')
+      if (chips !== null) await update($, band, x => (x.row !== 'favs' || x.busy || x.favPick !== n || x.favView !== 'result' ? x : { ...x, status: '', now: { skin: applied, light: chips.light, dark: chips.dark, label: favNow(n) } }))
+    }
   })
 }
 
@@ -723,8 +809,16 @@ async function bandAction($: EngineInterface, which: 'band' | 'fonts', button: '
     const fc = f as FontsCard | null
     const row: RowId = which === 'fonts' ? 'fonts' : b.row!
     const helper = which === 'fonts' ? fc!.helper : b.helper
-    const act = actionOf(row, button, b.drafts)
-    if (act === null || (act.runner === 'tick' ? helper !== 'none' : helper !== 'active')) { await setStatus('', false); return }
+    // Setup takes its tick only from a fresh read of the slots (another chat may have changed them); never from an older copy.
+    if (row === 'favs' && button === 'setup') {
+      await update($, band, x => ({ ...x, favs: null }))
+      await loadFavs($, true)
+      b = await read($, band)
+      if (b.favs === null) { await setStatus('The favourites could not be read just now, so nothing was started. Try again.', false); return }
+    }
+    const act = row === 'favs' ? favActionOf(button, b) : actionOf(row, button, b.drafts)
+    // Clear (a favourite) needs no colour helper: it only changes the tool's own file.
+    if (act === null || (act.runner === 'tick' ? helper !== 'none' : helper !== 'active' && !(row === 'favs' && button === 'reset'))) { await setStatus('', false); return }
     isRunning = true
     const steps: Steps = []
     const t0 = nowOf($)
@@ -739,7 +833,7 @@ async function bandAction($: EngineInterface, which: 'band' | 'fonts', button: '
       const env = await envIn($)
       if (typeof env === 'string') { shown = env; result = 'refused'; return }
       toolDir = env.tool
-      const sent = row === 'skins' ? act.args[1] : undefined
+      const sent = row === 'skins' || (row === 'favs' && act.runner === 'tick') ? act.args[1] : undefined
       if (sent !== undefined && sent !== 'off') {
         const p = (await presetsIn($, env.tool)).find(x => x.name === sent)
         logPreset = { name: sent, mode: p?.mode ?? 'unknown' }
@@ -749,9 +843,11 @@ async function bandAction($: EngineInterface, which: 'band' | 'fonts', button: '
         result = resultOf(r.stdout, r.exitCode)
         shown = bandStatusOf(r.stdout, r.stderr, r.exitCode)
         if (row === 'sidebar' && result === 'ok') { shownFull = shown; shown = sidebarDone(act.args[1] ?? 'on') }
+        if (row === 'favs') await takeFavs($, r.stdout)
       } else {
         const noSkin = act.args[1] === 'off'
-        const r = await streamed($, env, act.args, steps, act.args.some(a => a.startsWith('--want-')) ? START_WANTS_LIMIT_MS : noSkin ? START_LIMIT_MS : RUN_LIMIT_MS, true)
+        const wants = act.args.some(a => a.startsWith('--want-'))
+        const r = await streamed($, env, act.args, steps, noSkin ? (wants ? START_WANTS_LIMIT_MS : START_LIMIT_MS) : wants ? WANTS_LIMIT_MS : RUN_LIMIT_MS, true)
         result = noSkin ? (startResult(r.stdout) ?? 'failed') : resultOf(r.stdout, r.exitCode)
         const text = noSkin ? startSummary(r.exitCode, r.stdout, r.stderr) : summary(act.args[1] ?? '', r.exitCode, r.stdout, r.stderr)
         shown = text.split('\n').map(l => l.trim()).find(l => l !== '') ?? (result === 'ok' ? 'Done.' : 'Did not finish.')
@@ -914,6 +1010,32 @@ async function handle($: EngineInterface, parsed: ReturnType<typeof parse>, step
       const r = await streamed($, env, ['tick', p.name, ...wants], steps, WANTS_LIMIT_MS)
       return said(summary(p.name, r.exitCode, r.stdout, r.stderr), last(r))
     }
+    if (parsed.kind === 'fav') {
+      // Favourites (22 Nov 2026). Through the colour helper; --tick runs the favourite's own tick (read from the tool), which
+      // carries the whole combination. Never a tick without --tick.
+      const plain = (r: Run) => r.stdout.split('\n').filter(l => l.trim() && !/^(FAVS?|LOOK|PORT_STATE|RESULT):/.test(l)).join('\n') || [`fav did not finish (exit ${r.exitCode}).`, ...r.stderr.split('\n').filter(l => l.trim()).slice(-3)].join('\n')
+      if (parsed.sub !== 'apply' || parsed.via === 'auto') {
+        const args = parsed.sub === 'list' ? ['fav'] : parsed.sub === 'apply' ? ['fav', String(parsed.n)] : ['fav', parsed.sub, String(parsed.n)]
+        const r = await quick($, env, args, steps, undefined, parsed.sub === 'apply' ? FAV_LIMIT_MS : QUICK_LIMIT_MS)
+        await takeFavs($, r.stdout)
+        return said(plain(r), last(r))
+      }
+      const listed = await quick($, env, ['fav'], steps)
+      const f = favsOf(listed.stdout)
+      if (f === null) return said('The favourites could not be read. Try /skin fav.', 'failed')
+      await takeFavs($, listed.stdout)
+      const slot = f.slots[(parsed.n ?? 1) - 1] ?? null
+      if (slot === null) return said(`Favourite ${parsed.n} is empty. Save what is on now into it first (/skin fav save ${parsed.n}).`, 'refused')
+      const tick = favTickFor(slot.skin, slot.look, slot.headers)
+      if (slot.skin === 'off') {
+        const r = await streamed($, env, tick, steps, START_WANTS_LIMIT_MS)
+        return said(startSummary(r.exitCode, r.stdout, r.stderr), startResult(r.stdout) ?? 'failed')
+      }
+      const p = (await presets($, env.tool).catch(() => [] as Preset[])).find(x => x.name === slot.skin)
+      chosen({ name: slot.skin, mode: p?.mode ?? 'unknown' })
+      const r = await streamed($, env, tick, steps, WANTS_LIMIT_MS)
+      return said(summary(slot.skin, r.exitCode, r.stdout, r.stderr), last(r))
+    }
     if (parsed.kind === 'start') {
       // The no-skin tick (4 Nov 2026): straight to the tool, which decides everything under its run lock (an old, unknown
       // or already running helper refuses before any prompt). No status read first, never one-click.
@@ -969,7 +1091,7 @@ async function handle($: EngineInterface, parsed: ReturnType<typeof parse>, step
 let currentOptions: Readonly<Record<string, unknown>> = {}
 
 const run = ($: EngineInterface, argv: string[], timeoutMs = 2_000) => $.process.run(argv, { timeoutMs }).catch(() => undefined)
-const portNow = async ($: EngineInterface): Promise<PortState> => portOf(await run($, ['/usr/sbin/lsof', '-nP', '-iTCP:9229', '-sTCP:LISTEN']))
+const portNow = async ($: EngineInterface): Promise<PortState> => portOf(await run($, ['/usr/sbin/lsof', '-nP', '-iTCP:6665,9229', '-sTCP:LISTEN']))
 const logPath = (home: string) => `${home}/${LOG_DIR}/${LOG_FILE}`
 
 // Adds the entry to the log. Logging never changes or fails a /skin run: any problem here is ignored.
@@ -1087,11 +1209,23 @@ function drawBand($: EngineInterface, e: any, next: (e: any) => unknown, b: Band
     const op = (key: string, id: RowId, label: string) => open === id
       ? <Button key={key} plain onPress={() => {}}><Text bold color={accent}>{label}</Text></Button>
       : <Button key={key} label={label} plain dimColor onPress={() => {}} />
+    // Favourites (22 Nov 2026): a filled number is bold in the accent, an empty (or not yet read) one dim.
+    const favBtn = (n: number) => (b.favs?.[n - 1] ?? null) !== null
+      ? <Button key={favKey(n)} plain onPress={() => {}}><Text bold color={accent}>{String(n)}</Text></Button>
+      : <Button key={favKey(n)} label={String(n)} plain dimColor onPress={() => {}} />
+    // The line wraps in a narrow window (it does not fit beside the message box's own buttons otherwise).
     const openers = b.on && (
-      <Box key="skin-band-openers" flexDirection="row" gap={2} alignItems="center">
+      <Box key="skin-band-openers" flexDirection="row" flexWrap="wrap" gap={2} alignItems="center">
         {op(SKINS_OPENER, 'skins', OPENER_LABELS.skins)}
         {op(FONTS_OPENER, 'fonts', OPENER_LABELS.fonts)}
         {op(SIDEBAR_OPENER, 'sidebar', OPENER_LABELS.sidebar)}
+        {op(FAV_OPENER, 'favs', FAV_LABEL)}
+        <Box key="skin-band-favs" flexDirection="row" gap={2} alignItems="center" flexShrink={0}>
+          <Text key="skin-band-favdiv" dimColor>│</Text>
+          {favBtn(1)}
+          {favBtn(2)}
+          {favBtn(3)}
+        </Box>
       </Box>
     )
     // The row under the openers, or alone.
@@ -1100,9 +1234,9 @@ function drawBand($: EngineInterface, e: any, next: (e: any) => unknown, b: Band
     else if (open !== null) {
       const cols = e.props?.bodyColumns
       const compact = typeof cols === 'number' && cols < SHORT_SETUP_BELOW
-      const parts = open === 'fonts' && f !== null ? fontsParts($, ui, f, accent, compact) : bandParts($, ui, b, accent, compact)
+      const parts = open === 'fonts' && f !== null ? fontsParts($, ui, f, accent, compact) : open === 'favs' ? favParts($, ui, b, accent, compact) : bandParts($, ui, b, accent, compact)
       const close = <Button key={open === 'fonts' ? 'skin-fonts-close' : 'skin-band-close'} label="✕" plain dimColor onPress={() => {}} />
-      const actions = parts.setup !== null || parts.apply !== null
+      const actions = parts.setup !== null || parts.apply !== null || parts.reset !== null
         ? (
           <Box key="skin-band-actions" flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
             {(parts.setup ?? parts.apply) as any}
@@ -1185,6 +1319,42 @@ function bandParts($: EngineInterface, ui: Ui, b: Band, accent: string | undefin
   return { controls, notes, apply, reset, setup }
 }
 
+// The Favourites row (22 Nov 2026). Manage view: the slot dropdown, Save (or Replace) through the colour helper, Clear,
+// and one line of what the slot holds. Result view (after a press): the answer, or "✓ Now on" with the chips; with no
+// colour helper, the favourite's own setup tick behind its button (the only way a favourite leads to a tick).
+function favParts($: EngineInterface, ui: Ui, b: Band, accent: string | undefined, compact = false): Parts {
+  const { Text, Button } = ui
+  const Select = 'Select' in ui ? ui.Select : undefined
+  const n = b.favPick
+  const slot = b.favs?.[n - 1] ?? null
+  const controls: unknown[] = []
+  const notes: unknown[] = []
+  let apply: unknown = null, reset: unknown = null, setup: unknown = null
+  if (b.favView === 'result') {
+    if (b.now !== null && b.status === '') notes.push(nowOnLine(ui, b.now, accent))
+    else if (b.status !== '') notes.push(<Text key="skin-band-status" dimColor wrap="wrap">{b.status}</Text>)
+    if (b.helper === 'none' && slot !== null && favTickOk(slot.tick)) setup = <Button key="skin-band-setup" plain onPress={() => {}}><Text bold color={accent}>{b.busy ? 'Setting up…' : compact ? 'Set up…' : 'Set up with one tick…'}</Text></Button>
+    return { controls, notes, apply, reset, setup }
+  }
+  // Ignored while a band operation runs, and for a row that was closed or replaced meanwhile.
+  const pick = (v: string) => { if (!freeNow()) return; void update($, band, x => (x.busy || x.rowId !== b.rowId ? x : { ...x, favPick: favPickOf(v), status: '', now: null })) }
+  const checking = b.checking > 0 && b.helper === 'unread'
+  if (checking) notes.push(<Text key="skin-band-checking" dimColor>Checking…</Text>)
+  if (Select === undefined) notes.push(<Text key="skin-band-nosel" dimColor wrap="wrap">Use the desktop app to choose.</Text>)
+  else {
+    const options = favOptions(b.favs)
+    controls.push(held(ui, 'skin-band-fav', options, <Select key="skin-band-fav" value={String(n)} options={options} onSelect={pick} />))
+  }
+  const ready = Select !== undefined && b.favs !== null && !checking
+  if (ready && b.helper === 'active') apply = <Button key="skin-band-apply" plain onPress={() => {}}><Text bold color={accent}>{b.busy ? 'Saving…' : slot === null ? "Save what's on now" : "Replace with what's on now"}</Text></Button>
+  if (ready && slot !== null) reset = <Button key="skin-band-reset" label="Clear" plain dimColor onPress={() => {}} />
+  if (b.status !== '') notes.push(<Text key="skin-band-status" dimColor wrap="wrap">{b.status}</Text>)
+  else if (b.favs !== null) notes.push(<Text key="skin-band-holds" dimColor wrap="wrap">{favHolds(n, slot)}</Text>)
+  else if (!checking) notes.push(<Text key="skin-band-nofavs" dimColor wrap="wrap">The favourites could not be read. Close this row and try again.</Text>)
+  if (ready && b.helper !== 'active' && b.helper !== 'unread' && b.status === '') notes.push(<Text key="skin-band-favhelper" dimColor wrap="wrap">{b.helper === 'none' ? 'Saving needs the colour helper: put a skin on first.' : rowState(b.helper).text}</Text>)
+  return { controls, notes, apply, reset, setup }
+}
+
 // Option C's line (the owner's pick, 5 Nov 2026): "✓ Now on:
 // <skin>" and six chips (light page, sidebar, accent, a gap, dark page, sidebar, accent). Each chip is two spaces on its
 // colour. The line never shrinks (layout C: natural widths, no cut-off text); in a narrow window it moves whole to its
@@ -1195,12 +1365,14 @@ function nowOnLine(ui: Ui, now: NowOn, accent: string | undefined) {
   return (
     <Box key="skin-band-now" flexDirection="row" alignItems="center" flexShrink={0} columnGap={1}>
       <Text bold color={accent}>✓ Now on:</Text>
-      <Text key="skin-band-now-name" bold>{skinLabel(now.skin)}</Text>
-      <Box key="skin-band-chips" flexDirection="row" flexShrink={0}>
-        {now.light.map((c, i) => chip(c, `skin-chip-l${i}`))}
-        <Text>{' '}</Text>
-        {now.dark.map((c, i) => chip(c, `skin-chip-d${i}`))}
-      </Box>
+      <Text key="skin-band-now-name" bold>{now.label ?? skinLabel(now.skin)}</Text>
+      {now.light.length > 0 && (
+        <Box key="skin-band-chips" flexDirection="row" flexShrink={0}>
+          {now.light.map((c, i) => chip(c, `skin-chip-l${i}`))}
+          <Text>{' '}</Text>
+          {now.dark.map((c, i) => chip(c, `skin-chip-d${i}`))}
+        </Box>
+      )}
     </Box>
   )
 }

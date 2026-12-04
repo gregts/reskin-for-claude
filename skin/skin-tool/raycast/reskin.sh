@@ -28,7 +28,7 @@ if printf '%s\n' "$OUT" | grep -q '^No colour helper is running'; then
   OUT=$("$NODE" "$TOOL/skin-auto.mjs" one-click "$SW" 2>&1); CODE=$?
 fi
 # Raycast shows only the last line, so put the most important thing last: a warning, else the note, else the result.
-WARN=$(printf '%s\n' "$OUT" | grep 'WARNING:' | grep -i 'port 9229' | tail -1)
+WARN=$(printf '%s\n' "$OUT" | grep 'WARNING:' | grep -iE 'port (6665|9229)|debugger port' | tail -1)
 [ -n "$WARN" ] || WARN=$(printf '%s\n' "$OUT" | grep 'WARNING:' | tail -1)
 if [ $CODE -eq 0 ]; then
   NOTE=$(printf '%s\n' "$OUT" | grep '^NOTE:' | head -1)

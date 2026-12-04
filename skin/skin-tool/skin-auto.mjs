@@ -29,7 +29,7 @@
 // long, 5 refused before changing anything (see the message), 6 the throwaway Chrome could not be
 // confirmed ended, 130 interrupted.
 // The last two lines always read `PORT_STATE: closed|open|unknown` and `RESULT: ok|failed|refused`.
-import { spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import * as nodeFs from 'node:fs'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
@@ -41,10 +41,12 @@ import {
   hideScript, identityOf, nodeOk, pgrepState, portState, safePid, watchDialog, writeAll,
   closeMessageThenApply, dialogReadScript, parseDialogRead, provesNoDialog, NO_CHROME_GUARD_FIRST_S, NO_CHROME_TIMES,
   CLAUDE_BINARY, TICK, LOCK_PORT, checksLine, helperActiveLine, judgeHealth, bandClaims, healthReport, expectedColours, judgeChecks, liveSession, parsePs, privateDir, readPrefs, sendSwitch,
-  stateDirOf, writePrivateJson, writePrivateText, readPrivateJson, debuggerClosedLine, TICK_HINT, REOPENED_WARNING, secondLook, tcpProbe, TYPE_WHAT, typeLine,
+  stateDirOf, writePrivateJson, writePrivateText, readPrivateJson, debuggerClosedLine, TICK_HINT, REOPENED_WARNING, secondLook, probeDebugPorts, TYPE_WHAT, typeLine,
   FONT_STACKS, FONT_LINKS, FONT_SIZES, fontFamily, fontName, fontKey, fontKeyOf, fontBase, splitFontKey, SIZE_MENU_LINE, FONT_INSTALLED_JXA, fontInstalled, FONT_MENU_LINE, fontLines, parseSetLine, runSetParts, restoreParts, slotPairOk, slotFailLine, buildPlan, planLine, runPlan, judgeOff, judgeNoSkin,
   SECTIONS, FONT_WEIGHTS, parseLook, lookKey, lookSetWants, lookOffered, lookFonts, fontLabel, fontWords, describeLook, mergeSection,
-  RETIRED_SKINS, isRetired, retiredLine, skinAlias,
+  RETIRED_SKINS, isRetired, retiredLine, skinAlias, lookWhy,
+  DEBUG_PORTS, LSOF_PORT_ARG, claudePortState, claudePidState, claudePidsState,
+  FAV_FILE, readFavs, favFileValue, favSlot, favFromCheck, favWords, favLine, favTickArgs, favMatches, favsJson, favPartsLine,
 } from './skin-lib.mjs'
 import { loggingOn, startRunLog } from './skin-log.mjs'
 
@@ -57,7 +59,7 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 if (loggingOn()) {
   try {
     const before = { state: 'unknown' }
-    const check = spawn('/usr/sbin/lsof', ['-nP', '-iTCP:9229', '-sTCP:LISTEN'], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const check = spawn('/usr/sbin/lsof', ['-nP', LSOF_PORT_ARG, '-sTCP:LISTEN'], { stdio: ['ignore', 'pipe', 'pipe'] })
     let o = ''
     let e = ''
     check.stdout.on('data', (d) => { o += d })
@@ -90,7 +92,9 @@ const RUN_START = Date.now()
 const lockWait = parseLockWait(process.argv.slice(2))
 const argv0 = lockWait.rest
 // The first word may name the way to run: tick ("I tick it"), one-click (the run ticks), switch, status.
-const VERBS = ['tick', 'one-click', 'switch', 'status', 'check', 'type', 'font', 'set', 'look']
+// fav (favourites 1, 2, 3; 22 Nov 2026) goes through the colour helper only: it is in every helper-verb list below, so it
+// can never run on into the tick or one-click code.
+const VERBS = ['tick', 'one-click', 'switch', 'status', 'check', 'type', 'font', 'set', 'look', 'fav']
 const verb = VERBS.includes(argv0[0]) ? argv0[0] : null
 // Short and old skin names (14 Nov 2026) are read as the skin, only where a skin name goes: the first word after
 // tick, one-click, switch or set, or a bare first word. Other verbs' words (on, off, font names) are left alone.
@@ -123,10 +127,11 @@ const fontShipped = (() => {
   try { return JSON.parse(readFileSync(f, 'utf8'))?.font === true } catch { return false }
 })()
 if ((verb === 'font' || verb === 'look') && !fontShipped) usage('Fonts are not in this release.')
-if (!oneClickShipped && !tickMode && !['switch', 'status', 'check', 'type', 'font', 'set', 'look'].includes(verb) && !checkOnly) {
+if (!oneClickShipped && !tickMode && !['switch', 'status', 'check', 'type', 'font', 'set', 'look', 'fav'].includes(verb) && !checkOnly) {
   usage('one-click is not in this release. Use: node skin-auto.mjs tick <preset> (or /skin <name> in Claude), then switch.')
 }
-const isBatch = args[0] === 'batch'
+// Only a run with no verb, one-click or tick (which then refuses it) is a batch: `fav batch`, `switch batch` and the like are never read as one.
+const isBatch = (verb === null || verb === 'one-click' || verb === 'tick') && args[0] === 'batch'
 let dotSheets = [] // dotcheck-* sheets in this batch: deleted when the run ends, only once this run holds the lock
 let dropSheets = null // set once this run holds the lock; run (once) before the lock is let go, never after
 const dropSheetsOnce = () => { const f = dropSheets; dropSheets = null; f?.() }
@@ -174,7 +179,7 @@ const helperStart = tickMode && arg === 'off'
 if (arg === 'off' && !tickMode && (verb === null || verb === 'one-click')) usage('off goes with tick only (node skin-auto.mjs tick off), or with switch through a running colour helper (node skin-auto.mjs switch off).')
 if (helperStart && (checkOnly || args.filter((a) => !a.startsWith('--')).length !== 1)) usage('Usage: node skin-auto.mjs tick off [--want-font=<name|name-size|off>] [--want-type=on|off]')
 const SET_LINE = `set [<preset>|off]${fontShipped ? ' [font <name>|off]' : ''} [type on|off]`
-if (!arg && !checkOnly && verb !== 'status' && verb !== 'check') usage(oneClickShipped ? `Usage: node skin-auto.mjs [tick|one-click] <preset|stylesheet.css> | switch <preset|off|remove> | ${SET_LINE} | status | check | menu-probe | remove | reset | state | selftest | probe | batch a,b,c [--final previous|off] | --check  [--dry-run]`
+if (!arg && !checkOnly && verb !== 'status' && verb !== 'check' && verb !== 'fav') usage(oneClickShipped ? `Usage: node skin-auto.mjs [tick|one-click] <preset|stylesheet.css> | switch <preset|off|remove> | ${SET_LINE} | status | check | menu-probe | remove | reset | state | selftest | probe | batch a,b,c [--final previous|off] | --check  [--dry-run]`
   : `Usage: node skin-auto.mjs tick <preset|off|remove> | switch <preset|off|remove> | type <on|off>${fontShipped ? ' | font <name|off|list>' : ''} | ${SET_LINE} | status | check`)
 // The one-line command's font and type parts on a tick (3 Nov 2026): `tick <preset> --want-font=<name|off>
 // --want-type=on|off`. They replace the remembered headers and font in the restore step; a part not given keeps the
@@ -193,7 +198,13 @@ if (hasWants) {
   if (wants.type !== undefined && wants.type !== 'on' && wants.type !== 'off') usage('--want-type takes on or off.')
   if (wants.font !== undefined) {
     if (!fontShipped) usage('Fonts are not in this release.')
-    if (wants.font !== 'off') {
+    // A whole look (favourites, 22 Nov 2026) is taken exactly as its canonical key; anything else is read as a font
+    // name and size, as before.
+    const whole = splitFontKey(wants.font) === null ? parseLook(wants.font) : null
+    if (whole !== null && whole.length > 0) {
+      const why = lookWhy(whole)
+      if (why) usage(why)
+    } else if (wants.font !== 'off') {
       const k = fontKeyOf(wants.font)
       if (k.why) usage(`${k.why} node skin-auto.mjs font list shows them.`)
       wants.font = k.key
@@ -207,7 +218,7 @@ if (isBatch) skinArgs = batchArgs()
 else if (!oneClickShipped && ['state', 'selftest', 'reset', 'probe', 'type-probe', 'menu-probe'].includes(arg)) usage(`${arg} is a developer mode and is not in this release. Use: node skin-auto.mjs tick <preset|remove>.`)
 else if (helperStart) skinArgs = ['start']
 else if (['remove', 'state', 'selftest', 'reset', 'probe', 'type-probe', 'menu-probe'].includes(arg)) skinArgs = [arg]
-else if (arg && !['switch', 'status', 'check', 'type', 'font', 'set', 'look'].includes(verb)) {
+else if (arg && !['switch', 'status', 'check', 'type', 'font', 'set', 'look', 'fav'].includes(verb)) {
   // A bare preset name means presets/<name>.css. Only Reskin's own presets are applied (as AGENTS.md says), so
   // an agent or a script cannot slip in a stylesheet of its own; a path is accepted only when it is one of those presets.
   const real = (f) => { try { return nodeFs.realpathSync(f) } catch { return null } }
@@ -251,9 +262,44 @@ const run = (cmd, a) => {
   const r = spawnSync(cmd, a, { encoding: 'utf8', timeout: 4_000, killSignal: 'SIGKILL' }) // SIGKILL: a stuck child must not hang us
   return { status: r.status, error: r.error, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
 }
+// The same, but every command shares one deadline (4 Dec 2026): a command with no time left is not started and reads as
+// "did not finish" (unknown), so a whole multi-command check never runs past `until`.
+const runBy = (until) => (cmd, a) => {
+  const left = until - Date.now()
+  if (left < 50) return { status: null, error: new Error('no time left'), stdout: '', stderr: '' }
+  const r = spawnSync(cmd, a, { encoding: 'utf8', timeout: Math.min(4_000, left), killSignal: 'SIGKILL' })
+  return { status: r.status, error: r.error, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
+}
 const osa = (script) => run('/usr/bin/osascript', ['-e', script])
 const chromeState = () => pgrepState(run('/usr/bin/pgrep', ['-x', 'Google Chrome']))
-const portNow = () => portState(run('/usr/sbin/lsof', ['-nP', '-iTCP:9229', '-sTCP:LISTEN']))
+// Claude's debugger only: another program on one of the two ports (a developer's own `node --inspect` on 9229) is not
+// Claude's debugger, so it neither blocks a run nor turns a closed debugger into a "STILL OPEN" warning (3 Dec 2026).
+const isClaudePid = (pid) => claudePidState(run('/bin/ps', ['-o', 'comm=', '-p', String(pid)]))
+// The same Claude-aware look without blocking, for the 1-second watch: lsof, then ps for each listed pid, all async.
+const runA = (cmd, args) => new Promise((res) => execFile(cmd, args, { encoding: 'utf8', timeout: 5_000 }, (e, stdout, stderr) =>
+  res({ status: e ? (typeof e.code === 'number' ? e.code : null) : 0, stdout: stdout ?? '', stderr: stderr ?? '', error: e && typeof e.code !== 'number' ? e : undefined })))
+async function portNowAsync() {
+  const r = await runA('/usr/sbin/lsof', ['-nP', LSOF_PORT_ARG, '-sTCP:LISTEN', '-Fp'])
+  const pids = [...new Set(String(r.stdout).split('\n').filter((l) => /^p\d+$/.test(l)).map((l) => Number(l.slice(1))))]
+  const who = new Map(await Promise.all(pids.map(async (p) => [p, claudePidState(await runA('/bin/ps', ['-o', 'comm=', '-p', String(p)]))])))
+  // Claude already found among the listeners: the answer is "open" whatever a second listing says, so none is taken.
+  if ([...who.values()].includes(true)) return claudePortState(r, (p) => who.has(p) ? who.get(p) : null)
+  const r2 = await runA('/usr/sbin/lsof', ['-nP', LSOF_PORT_ARG, '-sTCP:LISTEN', '-Fp'])
+  return claudePortState(r, (p) => who.has(p) ? who.get(p) : null, () => r2)
+}
+const lsofListen = () => run('/usr/sbin/lsof', ['-nP', LSOF_PORT_ARG, '-sTCP:LISTEN', '-Fp'])
+const portNow = () => claudePortState(lsofListen(), isClaudePid, lsofListen)
+// portNow with one deadline over the whole check (both listings and the process lookup): at most `ms`. Every listed pid
+// is looked up in ONE ps call, so a slow answer about another program cannot use up the time before Claude is checked.
+const portWithin = (ms) => {
+  const r = runBy(Date.now() + ms)
+  const ls = () => r('/usr/sbin/lsof', ['-nP', LSOF_PORT_ARG, '-sTCP:LISTEN', '-Fp'])
+  const first = ls()
+  const pids = [...new Set(String(first.stdout).split('\n').filter((l) => /^p\d+$/.test(l)).map((l) => Number(l.slice(1))))]
+  const who = pids.length === 0 ? new Map() : claudePidsState(r('/bin/ps', ['-o', 'pid=,comm=', '-p', pids.join(',')]), pids)
+  return claudePortState(first, (pid) => who.get(pid) ?? null, ls)
+}
+// The debugger ports nothing listens on right now: the only ones a tick can open (watched for the click).
 const claudeNow = () => claudeRunning(run('/bin/ps', ['-ax', '-o', 'comm=']))
 // The running Claude's start time (ms), null when none runs; throws when unsure (two Claudes, ps failing).
 const claudeStart = () => {
@@ -283,7 +329,7 @@ const identity = (pid) => identityOf(run('/bin/ps', ['-o', 'command=', '-p', Str
 
 // ---- switch and status: talk to the colour helper through its private folder. No tick, no port, no Chrome. ----
 const procOf = (pid) => parsePs(spawnSync('/bin/ps', ['-o', 'lstart=,comm=', '-p', String(pid)], { encoding: 'utf8', timeout: 4_000, killSignal: 'SIGKILL', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }))
-const portLine = () => { const r = spawnSync('/usr/sbin/lsof', ['-nP', '-iTCP:9229', '-sTCP:LISTEN'], { encoding: 'utf8', timeout: 4_000, killSignal: 'SIGKILL' }); return portState({ status: r.status, error: r.error, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }) }
+const portLine = () => { const look = () => { const r = spawnSync('/usr/sbin/lsof', ['-nP', LSOF_PORT_ARG, '-sTCP:LISTEN', '-Fp'], { encoding: 'utf8', timeout: 4_000, killSignal: 'SIGKILL' }); return { status: r.status, error: r.error, stdout: r.stdout ?? '', stderr: r.stderr ?? '' } }; return claudePortState(look(), isClaudePid, look) }
 // P5: remember the preference (a preset name), never the permission. Failing to save it never fails a run.
 // `type` and `font` keep what was saved unless given: a skin change or Off leaves them as they were.
 const savePrefs = (last, type = readPrefs(nodeFs, STATE).type, font = readPrefs(nodeFs, STATE).font) => {
@@ -412,7 +458,8 @@ async function typeRun(live, which) {
   ]]
 }
 async function fontRun(live, typed) {
-  const names = Object.keys(FONT_STACKS)
+  // Shown A to Z by family name (22 Nov 2026), not in the order fonts were added.
+  const names = Object.keys(FONT_STACKS).sort((a, b) => fontFamily(a).localeCompare(fontFamily(b), 'en'))
   const typedKey = typed === 'off' || typed === 'list' ? null : fontKeyOf(typed)
   const which = typed === 'off' || typed === 'list' ? typed : typedKey.key ?? typed
   if (which === 'list') {
@@ -507,6 +554,100 @@ async function lookRun(live) {
   ]]
 }
 
+// ---- Favourites 1, 2, 3 (22 Nov 2026): fav [list] | fav <n> | fav save <n> | fav clear <n> ----
+// Through the colour helper only: a press never ticks. With no helper, `fav <n>` is refused before anything is sent and
+// names the one tick that would carry the whole combination (the mod offers it only behind its own setup button).
+const FAV_USAGE = 'Use: fav (list them), fav <1|2|3> (put that favourite on), fav save <1|2|3> (save what is on now), fav clear <1|2|3>.'
+const favJsonLine = (o) => `FAV: ${JSON.stringify(o)}`
+function writeFavs(slots) {
+  try {
+    if (privateDir(nodeFs, STATE).missing) nodeFs.mkdirSync(STATE, { recursive: true, mode: 0o700 })
+    if (!privateDir(nodeFs, STATE).ok) return `the folder ${STATE} is not a private folder of yours`
+    writePrivateJson(nodeFs, STATE, FAV_FILE, favFileValue(slots), randomUUID)
+    return null
+  } catch (e) { return String(e?.message ?? e).slice(0, 120) }
+}
+async function favRun(live) {
+  if (args.some((a) => a.startsWith('--'))) return ['refused', EXIT.usage, [`fav takes no options. ${FAV_USAGE}`]]
+  const w = args
+  const sub = w.length === 0 || (w.length === 1 && w[0] === 'list') ? 'list' : w[0] === 'save' || w[0] === 'clear' ? w[0] : 'apply'
+  const n = sub === 'list' ? null : sub === 'apply' ? (w.length === 1 ? favSlot(w[0]) : null) : (w.length === 2 ? favSlot(w[1]) : null)
+  if (sub !== 'list' && n === null) return ['refused', EXIT.usage, [FAV_USAGE]]
+  const file = readFavs(nodeFs, STATE)
+  const slots = file.slots
+  const helper = live.state === 'active' ? (Array.isArray(live.session.caps) && live.session.caps.includes('check') ? 'active' : 'old') : live.state
+  const fileNote = file.error ? `The favourites file could not be read (${file.error}); it is left as it is and not used. Move ${STATE}/${FAV_FILE} away to start again.` : null
+  const listLines = () => slots.map((f, i) => `favourite ${i + 1}: ${f === null ? 'empty' : favWords(f)}`)
+  if (sub === 'list') return ['ok', EXIT.ok, [favsJson(slots, { helper }), ...listLines(), fileNote]]
+  // A file that could not be read (a newer format, a damaged or foreign file) is never used or written over.
+  if (file.error) return ['refused', EXIT.refused, [favsJson(slots, { helper }), `${fileNote} Nothing was changed.`]]
+  if (sub === 'clear') {
+    if (slots[n - 1] === null) return ['ok', EXIT.ok, [favsJson(slots, { helper }), `Favourite ${n} is already empty.`]]
+    const next = slots.map((f, i) => (i === n - 1 ? null : f))
+    const why = writeFavs(next)
+    if (why) return ['failed', EXIT.failed, [favsJson(slots, { helper }), `Favourite ${n} could not be cleared (${why}). Nothing was changed.`]]
+    return ['ok', EXIT.ok, [favsJson(next, { helper }), `Favourite ${n} cleared.`]]
+  }
+  const noHelperWhy = helper === 'outdated' ? `${live.why} Nothing was changed.`
+    : helper === 'unknown' ? `Could not tell whether a colour helper is running (${live.why}). Nothing was changed.`
+    : helper === 'old' ? 'This colour helper is from an older Reskin: quit and reopen Claude, then set up again. Nothing was changed.' : null
+  // What a check answer proves is showing (the band's health rule): never the stored name alone.
+  const favCss = (name) => { try { return PRESET_NAME.test(name) && !name.startsWith('dotcheck-') && existsSync(presetFile(name)) ? readFileSync(presetFile(name), 'utf8') : null } catch { return null } }
+  const provenSkin = (a) => bandClaims({ ...a, version: a.version ?? live.session.version }, { cssOf: favCss, digestOf: (t) => createHash('sha256').update(t).digest('hex') }).skin
+  if (sub === 'save') {
+    if (noHelperWhy) return ['refused', EXIT.refused, [favsJson(slots, { helper }), noHelperWhy]]
+    if (helper === 'none') return ['refused', EXIT.refused, [favsJson(slots, { helper }), `No colour helper is running in this Claude (${live.why}), so nothing was saved: what is on cannot be read without it. Put a skin on first (/skin <name>), then save.`]]
+    const { ack } = await sendSwitch(nodeFs, STATE, live.session.session, 'check', { randomUUID, waitMs: 10_000 })
+    const got = favFromCheck(ack, { isPreset: isPresetName, provenSkin })
+    if (got.why) return ['refused', EXIT.refused, [favsJson(slots, { helper }), got.why]]
+    const next = slots.map((f, i) => (i === n - 1 ? got.fav : f))
+    const why = writeFavs(next)
+    if (why) return ['failed', EXIT.failed, [favsJson(slots, { helper }), `Favourite ${n} could not be saved (${why}). Nothing was changed.`]]
+    return ['ok', EXIT.ok, [favsJson(next, { helper }), `Favourite ${n} saved: ${favWords(got.fav)}.`, NO_PORT]]
+  }
+  // Apply: every part is checked before anything is sent.
+  const f = slots[n - 1]
+  const refuse = (line, extra = {}) => ['refused', EXIT.refused, [favJsonLine({ slot: n, state: 'refused', helper, ...extra }), line]]
+  if (f === null) return refuse(`Favourite ${n} is empty. Save what is on now into it first (the Favourites row, or /skin fav save ${n}).`)
+  if (f.skin !== 'off' && isRetired(f.skin)) return refuse(`Favourite ${n} cannot go on: ${retiredLine(f.skin)}`)
+  if (f.skin !== 'off' && !isPresetName(f.skin)) return refuse(`Favourite ${n} cannot go on: this copy of Reskin has no skin called ${f.skin}. Nothing was changed.`)
+  if (noHelperWhy) return refuse(noHelperWhy)
+  if (helper === 'none') {
+    const tick = favTickArgs(f)
+    return refuse(`No colour helper is running in this Claude (${live.why}), so nothing was changed. Favourite ${n} needs one tick of Developer > Enable Main Process Debugger: /skin fav ${n} --tick (or: node skin-auto.mjs ${tick.join(' ')}).`, { tick })
+  }
+  const caps = Array.isArray(live.session.caps) ? live.session.caps : []
+  if (f.headers && !caps.includes('type')) return refuse(`Favourite ${n} turns the project headers on, which this colour helper cannot do. Nothing was changed.`)
+  if (f.look !== null) {
+    if (!caps.includes('font') || !offersOf(live).includes(f.look)) return refuse(`Favourite ${n}'s fonts are not available in this colour helper. Quit and reopen Claude, then set up again. Nothing was changed.`)
+    const i = installedNow(f.look)
+    if (i === 'no') return refuse(`Favourite ${n} uses ${fontLabel(f.look)}, which is not installed on this Mac. Nothing was changed. /skin font list shows where to download each font (all free).`)
+    if (i !== 'yes') return refuse(`Could not check whether ${fontLabel(f.look)} is installed, so nothing was changed. Try again.`)
+  }
+  let colourState = 'not tried'
+  const r = await runSetParts(favLine(f), {
+    colour: async (skin) => {
+      const { ack } = await sendSwitch(nodeFs, STATE, live.session.session, skin, { randomUUID, waitMs: SET_SWITCH_WAIT_MS })
+      colourState = ack === null ? 'noanswer' : ack.ok === true ? 'done' : 'failed'
+      return ack === null ? null : { ok: ack.ok === true, lines: colourResult(skin, ack) }
+    },
+    slot: async (action) => (await slotChange(live, action, { save: false })).ack,
+    colourWaitS: SET_SWITCH_WAIT_MS / 1000, slotWaitS: SLOT_WAIT_MS / 1000,
+  })
+  if (r.final !== null) { const p = readPrefs(nodeFs, STATE); savePrefs(p.last, r.final.headers, fontShipped ? r.final.font : p.font) }
+  // The proof: one fresh answer must show the whole combination.
+  const { ack: seen } = await sendSwitch(nodeFs, STATE, live.session.session, 'check', { randomUUID, waitMs: 10_000 })
+  const on = favMatches(f, seen, { provenSkin })
+  const state = !r.failed && on ? 'on' : r.failed ? 'partial' : 'unproven'
+  const first = state === 'on' ? `Favourite ${n} is on: ${favWords(f)}.`
+    : state === 'unproven' ? `Favourite ${n} was sent, but what is on now does not match it (or could not be proven): /skin check shows what is on.`
+    : favPartsLine(n, colourState, r.parts, r.final)
+  return [state === 'on' ? 'ok' : 'failed', state === 'on' ? EXIT.ok : EXIT.failed, [
+    favJsonLine({ slot: n, state, helper, skin: f.skin }), first, ...r.out,
+    '(as the colour helper reports; no debugger checked it)', NO_PORT, helperActiveLine(live.session.version),
+  ]]
+}
+
 async function helperRun() {
   const lock = await acquireLockWaiting(lockWait.ms)
   if (!lock.ok) { console.error(`Not started: ${lock.reason}.`); console.log(`PORT_STATE: ${portLine().state}`); finish('refused', EXIT.refused) }
@@ -547,6 +688,7 @@ async function helperRun() {
   if (verb === 'font') return end(...(await fontRun(live, args.filter((a) => !a.startsWith('--')).join(' '))))
   if (verb === 'set') return end(...(await setRun(live)))
   if (verb === 'look') return end(...(await lookRun(live)))
+  if (verb === 'fav') return end(...(await favRun(live)))
   const action = args[0]
   if (isRetired(action)) return end('refused', EXIT.usage, [retiredLine(action)])
   if (!action || !(action === 'off' || action === 'remove' || (PRESET_NAME.test(action) && !action.startsWith('dotcheck-') && existsSync(presetFile(action))))) {
@@ -674,7 +816,9 @@ if (hasWants) {
     }
   }
 }
-if (verb === 'switch' || verb === 'status' || verb === 'check' || verb === 'type' || verb === 'font' || verb === 'set' || verb === 'look') await helperRun()
+if (verb === 'switch' || verb === 'status' || verb === 'check' || verb === 'type' || verb === 'font' || verb === 'set' || verb === 'look' || verb === 'fav') await helperRun()
+// Never past this point for a helper verb (helperRun always ends the process); a guard in case that ever changes.
+if (verb === 'fav') { console.log('PORT_STATE: unknown'); finish('failed', EXIT.failed) }
 
 if (checkOnly) {
   const chrome = chromeState()
@@ -691,7 +835,7 @@ if (checkOnly) {
       return [['Google Chrome', c === 'yes' ? 'installed (a throwaway Chrome takes the inspect tab)' : c === 'no' ? 'not installed (Claude shows a small message; the run closes it)' : 'could not tell', c !== 'unknown'],
         ['Your own Chrome is closed', chrome.state === 'none' ? 'yes' : chrome.state, chrome.state === 'none']]
     })(),
-    ['Port 9229 is closed', port.state, port.state === 'closed'],
+    ['The debugger port is closed', port.state, port.state === 'closed'],
   ]
   for (const [name, value, good] of rows) console.log(`${good ? 'ok  ' : 'FIX '} ${name}: ${value}`)
   console.log(oneClickShipped
@@ -869,7 +1013,7 @@ async function doCleanup() {
     if (chrome.state === 'found') warn(`Chrome is still running (pid ${chrome.pids.join(', ')}). Check it by hand.`)
     if (chrome.state === 'unknown') warn('could not check whether Chrome is still running.')
   })
-  const look = () => { try { return portNow() } catch (e) { return { state: 'unknown', detail: e.message } } }
+  const look = (ms) => { try { return ms === undefined ? portNow() : portWithin(ms) } catch (e) { return { state: 'unknown', detail: e.message } } }
   let port = look()
   // Tick mode, the port was seen open and is now closed: one more look a few seconds later (secondLook), before any
   // safety net stands down, so a second click on the menu item right after the run is caught and closed. Whatever that
@@ -894,8 +1038,8 @@ async function doCleanup() {
   }
   console.log(`PORT_STATE: ${port.state}`)
   // Only our own business if we ticked the menu; a refused run never touched the port.
-  if (ticked && port.state === 'open') warn(`port 9229 is STILL OPEN:\n${port.detail}\nQuit and reopen Claude (Cmd+Q, then open it again); leave the Developer menu item alone.`)
-  if (ticked && port.state === 'unknown') warn(`could not confirm port 9229 is closed (${port.detail}). Quit and reopen Claude to be sure.`)
+  if (ticked && port.state === 'open') warn(`the debugger port is STILL OPEN:\n${port.detail}\nQuit and reopen Claude (Cmd+Q, then open it again); leave the Developer menu item alone.`)
+  if (ticked && port.state === 'unknown') warn(`could not confirm the debugger port is closed (${port.detail}). Quit and reopen Claude to be sure.`)
   if (ticked && port.state !== 'closed') {
     exitOverride = EXIT.portNotConfirmed
     warn('the backup guardian stays on duty for a few minutes and keeps retrying; after that, quit and reopen Claude.')
@@ -967,8 +1111,8 @@ async function main() {
     const claude = claudeNow()
     if (claude !== 'yes') refuse(claude === 'no' ? 'The Claude desktop app is not running. Nothing was changed.' : 'Could not check whether Claude is running. Nothing was changed.')
     const port = portNow()
-    if (port.state === 'open') refuse('Port 9229 is already open (a manual tick, or an earlier run). Quit and reopen Claude (Cmd+Q, then open it again), then try again. Nothing was changed.')
-    if (port.state === 'unknown') refuse(`Could not check port 9229 (${port.detail}). Nothing was changed.`)
+    if (port.state === 'open') refuse('The debugger port is already open (a manual tick, or an earlier run). Quit and reopen Claude (Cmd+Q, then open it again), then try again. Nothing was changed.')
+    if (port.state === 'unknown') refuse(`Could not check the debugger port (${port.detail}). Nothing was changed.`)
     // If we cannot even verify Claude's signature, skin.mjs could never close the port again: refuse BEFORE the click.
     const verify = spawnSync(NODE, [SKIN, 'verify'], { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' })
     if (verify.status !== 0) refuse(`Claude's signature could not be verified, so I did not touch it: ${(verify.stdout + verify.stderr).trim().slice(0, 200)}`)
@@ -1028,7 +1172,7 @@ async function main() {
     refuse('Another Chrome appeared just before the click, so I stopped. Nothing in Claude was touched.')
   }
   // The guardian survives even if this process is killed outright. It waits 30 s, then keeps closing
-  // Claude's port every 10 s (up to 6 tries) until nothing listens on 9229. It starts immediately before the click.
+  // Claude's port every 10 s (up to 6 tries) until nothing listens on either debugger port. It starts immediately before the click.
   if (stopping) refuse('Stopped before the click (the run was cancelled). Nothing in Claude was touched.')
   const GUARD = guardScript()
   guardian = spawn('/bin/sh', ['-c', GUARD, NODE, SKIN, dir ?? '', String(process.pid)], { detached: true, stdio: 'ignore' })
@@ -1042,7 +1186,7 @@ async function main() {
   if (stopping) refuse('Stopped before the click (the run was cancelled). Nothing in Claude was touched.')
   skinOk = false
   ticked = true
-  const click = osa('tell application "System Events" to tell process "Claude" to click menu item "Enable Main Process Debugger" of menu "Developer" of menu bar item "Developer" of menu bar 1')
+  const click = osa('tell application "System Events" to tell process "Claude" to click (first menu item of menu "Developer" of menu bar item "Developer" of menu bar 1 whose name starts with "Enable Main Process Debugger")')
   if (click.status !== 0) { console.error('Could not click the menu item:', click.stderr.trim() || 'no answer'); return EXIT.failed }
   stamp('menu ticked')
 
@@ -1098,7 +1242,7 @@ async function noChromeRun() {
   if (stopping) refuse('Stopped before the click (the run was cancelled). Nothing in Claude was touched.')
   skinOk = false
   ticked = true
-  const click = osa('tell application "System Events" to tell process "Claude" to click menu item "Enable Main Process Debugger" of menu "Developer" of menu bar item "Developer" of menu bar 1')
+  const click = osa('tell application "System Events" to tell process "Claude" to click (first menu item of menu "Developer" of menu bar item "Developer" of menu bar 1 whose name starts with "Enable Main Process Debugger")')
   if (click.status !== 0) { console.error('Could not click the menu item:', click.stderr.trim() || 'no answer'); return EXIT.failed }
   stamp('menu ticked')
 
@@ -1153,8 +1297,8 @@ async function tickRun() {
   const claude = claudeNow()
   if (claude !== 'yes') refuse(claude === 'no' ? 'The Claude desktop app is not running. Nothing was changed.' : 'Could not check whether Claude is running. Nothing was changed.')
   const port0 = portNow()
-  if (port0.state === 'open') refuse('Port 9229 is already open (a manual tick, or an earlier run). Quit and reopen Claude (Cmd+Q, then open it again), then try again. Nothing was changed.')
-  if (port0.state === 'unknown') refuse(`Could not check port 9229 (${port0.detail}). Nothing was changed.`)
+  if (port0.state === 'open') refuse('The debugger port is already open (a manual tick, or an earlier run). Quit and reopen Claude (Cmd+Q, then open it again), then try again. Nothing was changed.')
+  if (port0.state === 'unknown') refuse(`Could not check the debugger port (${port0.detail}). Nothing was changed.`)
   const verify = spawnSync(NODE, [SKIN, 'verify'], { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL' })
   if (verify.status !== 0) refuse(`Claude's signature could not be verified, so I did not ask for the tick: ${(verify.stdout + verify.stderr).trim().slice(0, 200)}`)
   // Which way Claude's inspect tab goes, for the disclosure only. No AppleScript in this mode, so only the usual places
@@ -1205,11 +1349,12 @@ async function tickRun() {
   // step hangs before it reports the port (on a Mac without Chrome only B covers a late OK click).
   // A non-blocking probe, one at a time, so a slow check never delays the skin step's lines.
   let watching = false
+  // Both ports: a TCP answer is only a hint; Claude's own listener (claudePortState) is the click.
   parentWatch = setInterval(async () => {
     if (watching) return
     watching = true
     // A probe that answers after cleanup began must not start a guardian.
-    try { if ((await tcpProbe()).state === 'open' && !stopping) { portOpenedSeen = true; startGuardianB() } } catch {} finally { watching = false }
+    try { if ((await probeDebugPorts()).state === 'open' && (await portNowAsync()).state === 'open' && !stopping) { portOpenedSeen = true; startGuardianB() } } catch {} finally { watching = false }
   }, 1_000)
   // Never once cleanup has begun or either watch has seen the port: a hint then could prompt a second click.
   const hints = TICK.hintsAtMs.map((ms) => setTimeout(() => { if (!stopping && !portOpenedSeen) console.log(TICK_HINT) }, ms))

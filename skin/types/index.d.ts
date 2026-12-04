@@ -38,7 +38,7 @@ export type FontsCard = {
 // The appearance band's state (5 Nov 2026), kept here so this contract is self-contained.
 export type Claim = 'on' | 'off' | 'unknown'
 export type Proof = { helper: string; skin: string; sidebar: Claim; mode: 'dark' | 'light' | 'unknown'; accent: string | null }
-export type BandRow = 'skins' | 'sidebar'
+export type BandRow = 'skins' | 'sidebar' | 'favs'
 export type Band = {
   on: boolean
   row: BandRow | null
@@ -57,8 +57,17 @@ export type Band = {
   // says "✓ Now on: <skin>" with six colour chips, so a switch between two near-white skins still shows what changed.
   // Cleared by any new pick, opening or action.
   now: NowOn | null
+  // Favourites 1, 2, 3 (22 Nov 2026): what each slot holds as the tool last said (null: not read yet; a null slot is
+  // empty), the slot the Favourites row shows, and whether that row manages the slots or shows a press's answer.
+  favs: (FavSlot | null)[] | null
+  favPick: number
+  favView: 'manage' | 'result'
 }
-export type NowOn = { skin: string; light: readonly string[]; dark: readonly string[] } // three #rrggbb each, from chipsOf
+// label: set for a favourite ("favourite 2"), shown instead of the skin's name; the chips are empty for Claude's own colours.
+export type NowOn = { skin: string; light: readonly string[]; dark: readonly string[]; label?: string } // three #rrggbb each, from chipsOf
+// One saved favourite, from the tool's FAVS line: the skin (or off), the font look key (null: Claude's own fonts), the
+// project headers, the tool's plain words, and the one tick that would carry all of it when no colour helper runs.
+export type FavSlot = { skin: string; look: string | null; headers: boolean; words: string; tick: string[] }
 
 declare module 'claude-code' {
   interface PluginState {

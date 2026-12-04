@@ -204,8 +204,8 @@ export function toText(c: Custom): string {
   const one = (m: ModeName) => `${m} bg ${c[m].bg} fg ${c[m].fg} accent ${c[m].accent}`
   // `from` first: reading it back starts from that skin, then the colours go on top.
   const head = c.base !== 'claude' ? `from ${c.base}` : ''
-  const tail = c.scheme !== 'system' ? `always ${c.scheme}` : ''
-  return [head, one('light'), one('dark'), tail].filter(Boolean).join('; ')
+  // No mode word (22 Nov 2026): the hidden `always dark` / `mode ...` phrase was removed, so nothing undocumented ships.
+  return [head, one('light'), one('dark')].filter(Boolean).join('; ')
 }
 
 const WORDS: Record<string, keyof Three> = {
@@ -232,10 +232,9 @@ export function fromText(typed: string, start: Custom): { custom: Custom; unread
       } else unread.push(part)
       continue
     }
+    // The old hidden mode phrase (`always dark`, `mode light`) is no longer read: it is reported as not understood.
     if (first === 'always' || first === 'mode') {
-      const m = (toks[1] ?? '').toLowerCase()
-      if (m === 'light' || m === 'dark' || m === 'system') c.scheme = m
-      else unread.push(part)
+      unread.push(part)
       continue
     }
     let mode: ModeName | undefined

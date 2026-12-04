@@ -86,4 +86,4 @@ body:
     attributes:
       label: Debugger closed
       options:
-        - label: "`lsof -nP -iTCP:9229 -sTCP:LISTEN` prints nothing now (if it prints something, quit and reopen Claude first)"
+        - label: "`lsof -nP -iTCP:6665,9229 -sTCP:LISTEN` prints nothing now (if it prints something, quit and reopen Claude first)"

@@ -116,15 +116,15 @@ describe('summary', () => {
     expect(t).toContain('/skin nord --tick')
   })
   test('a refusal says so and shows why', () => {
-    const t = summary('dracula', 5, 'PORT_STATE: closed\nRESULT: refused', 'Port 9229 is already open. Nothing was changed.')
+    const t = summary('dracula', 5, 'PORT_STATE: closed\nRESULT: refused', 'The debugger port is already open. Nothing was changed.')
     expect(t).toContain('Not started.')
-    expect(t).toContain('Port 9229 is already open')
+    expect(t).toContain('The debugger port is already open')
     expect(t).not.toContain('NOT CONFIRMED CLOSED')
   })
   test('an open or unknown port is never hidden, and machine lines never leak', () => {
     const t = summary('nord', 3, 'READY_TO_TICK\nSAMPLES: {}\nHELPER: active x\ndebugger: NOT confirmed closed (unknown). Fix: quit and reopen Claude\nPORT_STATE: unknown\nRESULT: failed', '')
     expect(t).toContain('exit 3')
-    expect(t).toContain('PORT 9229 IS NOT CONFIRMED CLOSED (unknown)')
+    expect(t).toContain('THE DEBUGGER PORT IS NOT CONFIRMED CLOSED (unknown)')
     expect(t).toContain('debugger: NOT confirmed closed')
     expect(t).not.toContain('READY_TO_TICK')
     expect(t).not.toContain('SAMPLES:')
@@ -139,7 +139,8 @@ describe('summary', () => {
 const TOOL = '/tool'
 // Every helper verb the mod starts waits for the run lock (band, 5 Nov 2026); tests that only look at the verb drop it.
 const bare = (a: readonly string[]) => a.filter(x => x !== '--lock-wait=20000')
-type Answers = { logs?: string[]; presetFiles?: string[]; css?: (path: string) => string | undefined; listLater?: (path: string) => Promise<void> | undefined; runLater?: (argv: readonly string[]) => Promise<void> | undefined; slowSwitch?: () => AsyncGenerator<{ stream: 'stdout' | 'stderr'; text: string }, void>; store?: Record<string, unknown>; raw?: (readonly string[])[]; later?: (argv: readonly string[]) => Promise<void> | undefined; look?: (argv: readonly string[]) => [number, string] | Promise<[number, string]>; registerThrows?: boolean; defaults?: [number, string, string]; switch?: [number, string]; status?: [number, string]; check?: [number, string]; type?: [number, string]; tick?: string[]; tickCode?: number; spawn?: (argv: readonly string[], signal: AbortSignal) => AsyncGenerator<{ stream: 'stdout' | 'stderr'; text: string }, { value: { code: number | null; signal: string | null } }> }
+const FAVS_EMPTY = 'FAVS: {"helper":"active","slots":[null,null,null]}'
+type Answers = { logs?: string[]; presetFiles?: string[]; css?: (path: string) => string | undefined; listLater?: (path: string) => Promise<void> | undefined; runLater?: (argv: readonly string[]) => Promise<void> | undefined; slowSwitch?: () => AsyncGenerator<{ stream: 'stdout' | 'stderr'; text: string }, void>; store?: Record<string, unknown>; raw?: (readonly string[])[]; later?: (argv: readonly string[]) => Promise<void> | undefined; look?: (argv: readonly string[]) => [number, string] | Promise<[number, string]>; fav?: (argv: readonly string[]) => [number, string] | Promise<[number, string]>; registerThrows?: boolean; defaults?: [number, string, string]; switch?: [number, string]; status?: [number, string]; check?: [number, string]; type?: [number, string]; tick?: string[]; tickCode?: number; spawn?: (argv: readonly string[], signal: AbortSignal) => AsyncGenerator<{ stream: 'stdout' | 'stderr'; text: string }, { value: { code: number | null; signal: string | null } }> }
 function world(on: On, a: Answers = {}) {
   mock.store(on, a.store)
   const runs: (readonly string[])[] = []
@@ -189,6 +190,13 @@ function world(on: On, a: Answers = {}) {
     if (e.argv[2] === 'look') {
       runs.push(bare(e.argv))
       const [code, text] = a.look ? await a.look(e.argv) : [9, 'unexpected']
+      if (text) yield { stream: 'stdout', text }
+      return { value: { code, signal: null } }
+    }
+    // Favourites (22 Nov 2026): a quick run like look; by default three empty slots.
+    if (e.argv[2] === 'fav') {
+      runs.push(bare(e.argv))
+      const [code, text] = a.fav ? await a.fav(e.argv) : [0, `${FAVS_EMPTY}\nfavourite 1: empty\nPORT_STATE: closed\nRESULT: ok`]
       if (text) yield { stream: 'stdout', text }
       return { value: { code, signal: null } }
     }
@@ -610,7 +618,7 @@ RESULT: failed`
   expect(summary('dracula', 4, out, '')).toBe(TIME_UP)
   const open = summary('dracula', 4, out.replace('PORT_STATE: closed', 'PORT_STATE: open'), '')
   expect(open.split('\n')[0]).toBe(TIME_UP)
-  expect(open).toContain('PORT 9229 IS NOT CONFIRMED CLOSED')
+  expect(open).toContain('THE DEBUGGER PORT IS NOT CONFIRMED CLOSED')
   // Any other warning (the second look at the port, a menu tick that may remain) is never dropped on this path.
   const reopened = 'WARNING: the debugger opened again after this run had closed it, most likely from another click on Developer > Enable Main Process Debugger. Do not click that item again; the next /skin run asks when a click is needed.'
   const both = summary('dracula', 4, out.replace('PORT_STATE: closed', `${reopened}\nPORT_STATE: closed`), '')
@@ -722,7 +730,7 @@ describe('fonts (3 Nov 2026)', () => {
     expect(parse('font IBM Plex Sans')).toEqual({ kind: 'font', name: 'ibm-plex-sans' })
     expect(parse('font IBM+Plex+Sans')).toEqual({ kind: 'font', name: 'ibm-plex-sans' })
     for (const bad of ['font', 'font ../x', 'font a.css', 'font off --tick', 'font list --tick', 'font --one-click inter']) expect(parse(bad).kind).toBe('bad')
-    expect((parse('font a.css') as { why: string }).why).toContain('inter-tight, literata, plex')
+    expect((parse('font a.css') as { why: string }).why).toContain('commissioner, geist, google-sans, plex, inter-tight')
   })
   test('release.json decides fonts: absent keeps them, present needs "font": true', () => {
     expect(fontsOf(null)).toBe(true)
@@ -742,14 +750,15 @@ describe('fonts (3 Nov 2026)', () => {
   })
   test('typeahead after font offers font names, off and list where fonts are shipped, never skin names', () => {
     const at = (draft: string, fonts = true) => skinSuggestions(draft, draft.lastIndexOf(' ') + 1, draft.length, ['nord', 'noir'], false, fonts).map(r => r.text)
-    expect(at('/skin font n')).toEqual(['noto', 'inter-tight', 'zen-maru', 'commissioner', 'jetbrains'])
-    expect(at('/skin font l')).toEqual(['literata', 'lato', 'list', 'plex'])
-    expect(at('/skin font o')).toEqual(['off', 'noto', 'roboto', 'lato', 'commissioner'])
+    expect(at('/skin font n')).toEqual(['noto', 'commissioner', 'google-sans', 'inter-tight', 'jetbrains', 'zen-maru'])
+    expect(at('/skin font goo')).toEqual(['google-sans'])
+    expect(at('/skin font l')).toEqual(['lato', 'literata', 'list', 'google-sans', 'plex'])
+    expect(at('/skin font o')).toEqual(['off', 'commissioner', 'google-sans', 'lato', 'noto', 'roboto'])
     expect(at('/skin font n', false)).toEqual([])
     expect(at('/skin font noto')).toEqual([])
-    expect(FONT_NAMES.length).toBe(10)
+    expect(FONT_NAMES.length).toBe(11)
     expect(at('/skin font j')).toEqual(['jetbrains'])
-    expect(at('/skin font a')).toEqual(['literata', 'lato', 'zen-maru', 'jetbrains'])
+    expect(at('/skin font a')).toEqual(['google-sans', 'jetbrains', 'lato', 'literata', 'zen-maru'])
   })
   test('the restore line after a tick always shows, whether it worked, partly worked or got no answer', () => {
     const base = 'sampled colour checks: 5 of 5 passed (0 unknown)\ndebugger: confirmed closed\nhelper: active until Claude quits\nPORT_STATE: closed\nRESULT: ok\n'
@@ -834,6 +843,9 @@ describe('fonts card helpers', () => {
     expect(fontOptions('chat')[0]).toEqual({ value: 'same', label: 'Same as everything else' })
     expect(fontOptions('ui')[0]).toEqual({ value: 'claude', label: "Claude's own" })
     expect(fontOptions('chat').length).toBe(1 + Object.keys(FONT_LABELS).length)
+    // The fonts menu lists fonts A to Z by name (22 Nov 2026), after the first choice.
+    expect(fontOptions('chat').slice(1).map(o => o.label)).toEqual(['Commissioner', 'Geist', 'Google Sans', 'IBM Plex Sans', 'Inter Tight', 'JetBrains Mono', 'Lato', 'Literata', 'Noto Sans', 'Roboto', 'Zen Maru Gothic'])
+    expect(FONT_NAMES.map(n => FONT_LABELS[n])).toEqual(fontOptions('ui').slice(1).map(o => o.label))
     expect(sizeOptions('rows').map(o => o.value)).toEqual(['claude', '12', '13', '14', '15'])
     expect(sizeOptions('ui').map(o => o.value)).toEqual(['claude'])
     expect(weightOptions('chat', 'lato', 'claude').map(o => o.value)).toEqual(['claude', '300', '400'])
@@ -2156,4 +2168,239 @@ describe('skin aliases', () => {
     expect(skinAlias('verc')).toBe('verc')
     expect(parse('dra')).toEqual({ kind: 'apply', name: 'dra', via: 'auto' })
   })
+})
+
+// ---- Favourites 1, 2, 3 (22 Nov 2026) ----
+import { FAV_OPENER, favActionOf, favKey, favOfKey, favOptions, favResultOf, favsOf, favTickOk } from '../hooks/band'
+import { FAV_USAGE } from '../hooks/logic'
+const SLOT1 = { skin: 'dracula', look: 'chat.font.plex~chat.size.15', headers: true, words: 'dracula · Chat text: IBM Plex Sans, 15px · project headers on', tick: ['tick', 'dracula', '--want-font=chat.font.plex~chat.size.15', '--want-type=on'] }
+const FAVS_ONE = `FAVS: ${JSON.stringify({ helper: 'active', slots: [SLOT1, null, null] })}\nfavourite 1: ${SLOT1.words}\nPORT_STATE: closed\nRESULT: ok`
+const favWorld = (on: On, onFav: (argv: readonly string[]) => [number, string], look: string = PROVEN) => FONTS_WORLD(on, { look: () => [look === NONE ? 5 : 0, look], fav: onFav })
+const favRuns = (runs: (readonly string[])[]) => tool(runs).map(a => a.slice(2)).filter(a => a[0] === 'fav')
+
+describe('favourites: parsing and strict reading', () => {
+  test('/skin fav forms; everything else is refused with the usage line', () => {
+    expect(parse('fav')).toEqual({ kind: 'fav', sub: 'list', via: 'auto' })
+    expect(parse('fav list')).toEqual({ kind: 'fav', sub: 'list', via: 'auto' })
+    expect(parse('fav 2')).toEqual({ kind: 'fav', sub: 'apply', n: 2, via: 'auto' })
+    expect(parse('fav 3 --tick')).toEqual({ kind: 'fav', sub: 'apply', n: 3, via: 'tick' })
+    expect(parse('FAV SAVE 1')).toEqual({ kind: 'fav', sub: 'save', n: 1, via: 'auto' })
+    expect(parse('fav clear 3')).toEqual({ kind: 'fav', sub: 'clear', n: 3, via: 'auto' })
+    for (const bad of ['fav 4', 'fav 0', 'fav one', 'fav save', 'fav save 1 2', 'fav clear all', 'fav 1 2', 'fav rename 1 x']) expect(parse(bad)).toEqual({ kind: 'bad', why: FAV_USAGE })
+    for (const bad of ['fav --tick', 'fav save 1 --tick', 'fav 1 --one-click']) expect(parse(bad).kind).toBe('bad')
+    expect(FAV_USAGE.includes(EM)).toBe(false)
+  })
+  test('the FAVS line is read strictly; anything odd claims nothing', () => {
+    expect(favsOf(FAVS_ONE)).toEqual({ helper: 'active', slots: [SLOT1, null, null] })
+    expect(favsOf(FAVS_EMPTY)).toEqual({ helper: 'active', slots: [null, null, null] })
+    const line = (o: unknown) => `FAVS: ${JSON.stringify(o)}`
+    for (const bad of [
+      { slots: [null, null] }, { slots: [SLOT1, null, null, null] }, { slots: 'x' },
+      { slots: [{ ...SLOT1, skin: '../x' }, null, null] }, { slots: [{ ...SLOT1, look: 'A B' }, null, null] },
+      { slots: [{ ...SLOT1, headers: 'yes' }, null, null] }, { slots: [{ ...SLOT1, words: 'a\nb' }, null, null] },
+      { slots: [{ ...SLOT1, tick: ['one-click', 'dracula', '--want-font=off', '--want-type=on'] }, null, null] },
+      { slots: [{ ...SLOT1, tick: ['tick', 'dracula', '--want-font=off'] }, null, null] },
+      { slots: [{ ...SLOT1, tick: ['tick', 'dracula', '--want-font=off', '--want-type=on', '--dry-run'] }, null, null] },
+      { slots: [{ ...SLOT1, tick: ['tick', 'dracula', '--want-font=off', '--screenshots-ok'] }, null, null] },
+      // Well formed, but not the tick this favourite's own fields give: refused.
+      { slots: [{ ...SLOT1, tick: ['tick', 'off', '--want-font=plex', '--want-type=off'] }, null, null] },
+      { slots: [{ ...SLOT1, tick: ['tick', 'dracula', '--want-font=off', '--want-type=on'] }, null, null] },
+      { slots: [{ ...SLOT1, tick: ['tick', 'dracula', '--want-font=chat.font.plex~chat.size.15', '--want-type=off'] }, null, null] },
+    ]) expect(favsOf(line(bad))).toBe(null)
+    expect(favsOf('no line')).toBe(null)
+    expect(favsOf('FAVS: {not json')).toBe(null)
+  })
+  test('the tick a favourite may carry is exactly tick, a skin or off, the fonts and the headers', () => {
+    expect(favTickOk(SLOT1.tick)).toBe(true)
+    expect(favTickOk(['tick', 'off', '--want-font=off', '--want-type=off'])).toBe(true)
+    for (const bad of [['tick', 'dracula', '--want-type=on', '--want-font=off'], ['tick', 'Dracula', '--want-font=off', '--want-type=on'], ['tick', 'remove', '--want-font=off', '--want-type=x'], ['tick', 'dracula', '--want-font=../x', '--want-type=on'], 'tick dracula']) expect(favTickOk(bad)).toBe(false)
+  })
+  test('the FAV line after a press, the keys and the row actions', () => {
+    expect(favResultOf('FAV: {"slot":2,"state":"on","helper":"active","skin":"nord"}\nFavourite 2 is on')).toEqual({ slot: 2, state: 'on', helper: 'active', skin: 'nord' })
+    expect(favResultOf('FAV: {"slot":2,"state":"on","helper":"active","skin":"../x"}')!.skin).toBe(null)
+    for (const bad of ['FAV: {"slot":4,"state":"on"}', 'FAV: {"slot":1,"state":"maybe"}', 'FAV: {"slot":"1","state":"on"}', 'nothing']) expect(favResultOf(bad)).toBe(null)
+    expect([1, 2, 3].map(favKey)).toEqual(['skin-fav-1', 'skin-fav-2', 'skin-fav-3'])
+    expect(['skin-fav-1', 'skin-fav-3', 'skin-fav-4', 'skin-fav-1x', FAV_OPENER].map(favOfKey)).toEqual([1, 3, null, null, null])
+    expect(favOptions([SLOT1, null, null]).map(o => o.label)).toEqual(['Favourite 1', 'Favourite 2 (empty)', 'Favourite 3 (empty)'])
+    expect(favActionOf('apply', { favs: [SLOT1, null, null], favPick: 2 })).toEqual({ runner: 'quick', args: ['fav', 'save', '2'] })
+    expect(favActionOf('reset', { favs: [SLOT1, null, null], favPick: 2 })).toBe(null)
+    expect(favActionOf('reset', { favs: [SLOT1, null, null], favPick: 1 })).toEqual({ runner: 'quick', args: ['fav', 'clear', '1'] })
+    expect(favActionOf('setup', { favs: [SLOT1, null, null], favPick: 1 })).toEqual({ runner: 'tick', args: SLOT1.tick })
+    expect(favActionOf('setup', { favs: [{ ...SLOT1, tick: ['tick', 'x'] }, null, null], favPick: 1 })).toEqual({ runner: 'tick', args: SLOT1.tick }) // always built from the fields
+  })
+})
+
+test('favourites: the band line shows Favourites and 1, 2, 3; a filled number is bold, an empty one plain', OPTS, async ($, on) => {
+  const w = favWorld(on, () => [0, FAVS_ONE])
+  await $.session.start({ cwd: '/p', surface: 'desktop', isInteractive: true })
+  await $.command.run(cmd('band on'))
+  await new Promise(r => setTimeout(r, 60))
+  const ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  expect(favRuns(w.runs)).toEqual([['fav']]) // read once with the band's first read
+  expect(await ui.find({ key: FAV_OPENER })).toBeDefined()
+  for (const n of [1, 2, 3]) expect(await ui.find({ key: favKey(n) })).toBeDefined()
+  expect(lastBand?.favs).toEqual([SLOT1, null, null])
+  expect((await ui.find({ key: favKey(1) }) as { props: { dimColor?: boolean } }).props.dimColor).toBeFalsy() // bold, in the accent
+  expect((await ui.find({ key: favKey(2) }) as { props: { dimColor?: boolean } }).props.dimColor).toBe(true)
+  await ui.unmount()
+})
+
+test('favourites: a filled number puts it on through the helper at once (never a tick) and says "Now on" with proof', OPTS, async ($, on) => {
+  const w = favWorld(on, (argv) => argv[3] === '1'
+    ? [0, `FAV: {"slot":1,"state":"on","helper":"active","skin":"dracula"}\nFavourite 1 is on: ${SLOT1.words}.\nPORT_STATE: closed\nRESULT: ok`]
+    : [0, FAVS_ONE])
+  await $.session.start({ cwd: '/p', surface: 'desktop', isInteractive: true })
+  await $.command.run(cmd('band on'))
+  await new Promise(r => setTimeout(r, 20))
+  let ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  await ui.press({ key: favKey(1) })
+  await ui.unmount()
+  await new Promise(r => setTimeout(r, 30))
+  expect(favRuns(w.runs).filter(a => a[1] === '1')).toEqual([['fav', '1']])
+  expect(tool(w.runs).find(a => a[2] === 'fav' && a[3] === '1')).toBeDefined()
+  expect(w.spawns).toHaveLength(0)
+  ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  expect(await ui.find({ type: 'Text', text: 'favourite 1' })).toBeDefined()
+  expect(await ui.find({ key: 'skin-band-setup' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('favourites: with no colour helper a press starts nothing; only the setup button runs the favourite\'s own tick', OPTS, async ($, on) => {
+  const w = favWorld(on, (argv) => argv[3] === '1'
+    ? [5, `FAV: {"slot":1,"state":"refused","helper":"none"}\nNo colour helper is running in this Claude (no helper session), so nothing was changed.\nPORT_STATE: closed\nRESULT: refused`]
+    : [0, FAVS_ONE.replace('"active"', '"none"')], NONE)
+  await $.session.start({ cwd: '/p', surface: 'desktop', isInteractive: true })
+  await $.command.run(cmd('band on'))
+  await new Promise(r => setTimeout(r, 20))
+  let ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  await ui.press({ key: favKey(1) })
+  await ui.unmount()
+  await new Promise(r => setTimeout(r, 30))
+  expect(w.spawns).toHaveLength(0)
+  ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  expect(await ui.find({ type: 'Text', text: /Favourite 1 needs the colour helper/ })).toBeDefined()
+  expect(await ui.find({ key: 'skin-band-setup' })).toBeDefined()
+  await ui.press({ key: 'skin-band-setup' })
+  await ui.unmount()
+  await new Promise(r => setTimeout(r, 30))
+  expect(w.spawns.map(a => a.slice(2))).toEqual([SLOT1.tick])
+})
+
+test('favourites: an empty number opens the Favourites row on that slot; Save and Clear run the tool, nothing else', OPTS, async ($, on) => {
+  const w = favWorld(on, (argv) => argv[3] === 'save'
+    ? [0, `FAVS: ${JSON.stringify({ helper: 'active', slots: [SLOT1, { ...SLOT1 }, null] })}\nFavourite 2 saved: ${SLOT1.words}.\nPORT_STATE: closed\nRESULT: ok`]
+    : argv[3] === 'clear' ? [0, `${FAVS_EMPTY}\nFavourite 1 cleared.\nPORT_STATE: closed\nRESULT: ok`] : [0, FAVS_ONE])
+  await $.session.start({ cwd: '/p', surface: 'desktop', isInteractive: true })
+  await $.command.run(cmd('band on'))
+  await new Promise(r => setTimeout(r, 20))
+  let ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  await ui.press({ key: favKey(2) })
+  await ui.unmount()
+  await new Promise(r => setTimeout(r, 30))
+  expect(favRuns(w.runs).some(a => a[1] === '2')).toBe(false) // an empty slot puts nothing on
+  ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  expect((await ui.find({ key: 'skin-band-fav' }) as { props: { value: string } }).props.value).toBe('2')
+  expect(await ui.find({ type: 'Text', text: "Save what's on now" })).toBeDefined()
+  expect(await ui.find({ key: 'skin-band-reset' })).toBeUndefined() // nothing to clear
+  await ui.press({ key: 'skin-band-apply' })
+  await ui.unmount()
+  await new Promise(r => setTimeout(r, 30))
+  expect(favRuns(w.runs)).toContainEqual(['fav', 'save', '2'])
+  ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  await ui.select({ key: 'skin-band-fav', value: '1' })
+  await ui.unmount()
+  ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  expect(await ui.find({ type: 'Text', text: "Replace with what's on now" })).toBeDefined()
+  await ui.press({ key: 'skin-band-reset' })
+  await ui.unmount()
+  await new Promise(r => setTimeout(r, 30))
+  expect(favRuns(w.runs)).toContainEqual(['fav', 'clear', '1'])
+  expect(w.spawns).toHaveLength(0)
+})
+
+test('favourites: a number or the opener drawn by another mod starts nothing', { ...OPTS, plugins: [{ name: 'fake-favs', register: (on: On) => {
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e) => { const { Button, Box } = $.ui.resolve(e); return Box({ children: [Button({ key: 'skin-fav-1', label: '1', plain: true, onPress: () => {} }), Button({ key: 'skin-favs-open', label: 'F', plain: true, onPress: () => {} })] } as never) })
+} } as Plugin] }, async ($, on) => {
+  const w = favWorld(on, () => [0, FAVS_ONE])
+  await $.session.start({ cwd: '/p', surface: 'desktop', isInteractive: true })
+  const fake = await $.ui.mount({ plugin: 'fake-favs', surface: 'desktop', ...BAND })
+  await fake.press({ key: 'skin-fav-1' })
+  await fake.press({ key: FAV_OPENER })
+  await fake.unmount()
+  await new Promise(r => setTimeout(r, 30))
+  expect(favRuns(w.runs)).toEqual([])
+  expect(w.spawns).toHaveLength(0)
+})
+
+test('favourites: typed /skin fav 1 goes through the helper; only --tick runs the favourite\'s tick', OPTS, async ($, on) => {
+  const w = favWorld(on, (argv) => argv[3] === '1'
+    ? [5, `FAV: {"slot":1,"state":"refused","helper":"none"}\nNo colour helper is running in this Claude (no helper session), so nothing was changed. Favourite 1 needs one tick of Developer > Enable Main Process Debugger: /skin fav 1 --tick\nPORT_STATE: closed\nRESULT: refused`]
+    : [0, FAVS_ONE])
+  await $.session.start({ cwd: '/p', surface: 'desktop', isInteractive: true })
+  const r = await $.command.run(cmd('fav 1'))
+  expect(r.text).toMatch(/\/skin fav 1 --tick/)
+  expect(r.text).not.toMatch(/^FAV/m)
+  expect(w.spawns).toHaveLength(0)
+  const list = await $.command.run(cmd('fav'))
+  expect(list.text).toBe(`favourite 1: ${SLOT1.words}`)
+  await $.command.run(cmd('fav 1 --tick'))
+  expect(w.spawns.map(a => a.slice(2))).toEqual([SLOT1.tick])
+  const empty = await $.command.run(cmd('fav 2 --tick'))
+  expect(empty.text).toMatch(/Favourite 2 is empty/)
+  expect(w.spawns).toHaveLength(1)
+})
+
+test('favourites: a press reads the slots afresh (another chat may have filled one), and "Now on" needs the latest read to agree', OPTS, async ($, on) => {
+  let favs = FAVS_EMPTY
+  let look = PROVEN // proves dracula
+  const w = FONTS_WORLD(on, { look: () => [0, look], fav: (argv) => argv[3] === '1'
+    ? [0, `FAV: {"slot":1,"state":"on","helper":"active","skin":"dracula"}\nFavourite 1 is on.\nPORT_STATE: closed\nRESULT: ok`]
+    : [0, favs] })
+  await $.session.start({ cwd: '/p', surface: 'desktop', isInteractive: true })
+  await $.command.run(cmd('band on'))
+  await new Promise(r => setTimeout(r, 30))
+  expect(lastBand?.favs).toEqual([null, null, null])
+  favs = FAVS_ONE // saved in another chat
+  let ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  await ui.press({ key: favKey(1) })
+  await ui.unmount()
+  await new Promise(r => setTimeout(r, 30))
+  expect(favRuns(w.runs)).toContainEqual(['fav', '1'])
+  ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  expect(await ui.find({ type: 'Text', text: 'favourite 1' })).toBeDefined()
+  await ui.unmount()
+  // The latest read names another skin: no "Now on", a plain line instead.
+  look = PROVEN.replace('"skin":"dracula"', '"skin":"one-light"')
+  ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  await ui.press({ key: favKey(1) })
+  await ui.unmount()
+  await new Promise(r => setTimeout(r, 30))
+  ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  expect(await ui.find({ type: 'Text', text: 'favourite 1' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /went on, but the skin has changed since/ })).toBeDefined()
+  await ui.unmount()
+  expect(w.spawns).toHaveLength(0)
+})
+
+test('favourites: setup refuses when the slots cannot be read afresh, and never ticks from an older copy', OPTS, async ($, on) => {
+  let fail = false
+  const w = favWorld(on, (argv) => argv[3] === '1'
+    ? [5, `FAV: {"slot":1,"state":"refused","helper":"none"}\nNo colour helper is running in this Claude (no helper session), so nothing was changed.\nPORT_STATE: closed\nRESULT: refused`]
+    : fail ? [0, 'garbage'] : [0, FAVS_ONE.replace('"active"', '"none"')], NONE)
+  await $.session.start({ cwd: '/p', surface: 'desktop', isInteractive: true })
+  await $.command.run(cmd('band on'))
+  await new Promise(r => setTimeout(r, 20))
+  let ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  await ui.press({ key: favKey(1) })
+  await ui.unmount()
+  await new Promise(r => setTimeout(r, 30))
+  fail = true
+  ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  await ui.press({ key: 'skin-band-setup' })
+  await ui.unmount()
+  await new Promise(r => setTimeout(r, 30))
+  expect(w.spawns).toHaveLength(0)
+  ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
+  expect(await ui.find({ type: 'Text', text: /could not be read just now, so nothing was started/ })).toBeDefined()
+  await ui.unmount()
 })

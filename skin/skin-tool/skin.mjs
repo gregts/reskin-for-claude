@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Reskin for Claude. Talks to Claude's own "Enable Main Process Debugger"
-// port (127.0.0.1:9229) for a few seconds, does one job, then closes the port
+// port (127.0.0.1:6665 on newer Claude, 127.0.0.1:9229 on older) for a few seconds, does one job, then closes the port
 // and checks it is really closed. Never patches or restarts Claude.
 //
 //   node skin.mjs probe            read-only: list Claude's windows and its colour variables
@@ -18,9 +18,14 @@ import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isRetired, FONT_STACKS, FONT_SIZES, SIZE_LEADING, splitFontKey, LOOK_PARTS, LOOK_ORDER, parseLook, slotOf, HELPER_GEN, TICK, claudePidOf, parseListener, socketOwner, tcpProbe, waitForTick } from './skin-lib.mjs'
+import { isRetired, FONT_STACKS, FONT_SIZES, SIZE_LEADING, splitFontKey, LOOK_PARTS, LOOK_ORDER, parseLook, slotOf, HELPER_GEN, TICK, claudePidOf, parseListener, socketOwner, waitForTickEach, DEBUG_PORTS, LSOF_PORT_ARG, pickListener, listenersByPort, probeDebugPorts, getJson, InspectorSocket, verifiedSocket } from './skin-lib.mjs'
 
-const PORT = 9229
+// The debugger port this run talks to: whichever of DEBUG_PORTS was seen open. Once chosen (listener() or the tick
+// wait), it is locked: every later look, the closing check included, is at that port only, so a program on the other
+// port can neither hold the run up nor make it report Claude's debugger as still open.
+let PORT = DEBUG_PORTS[0]
+let PORT_LOCKED = false
+const lockPort = (p) => { PORT = p; PORT_LOCKED = true }
 const HOST = '127.0.0.1'
 const APP = '/Applications/Claude.app'
 const BINARY = `${APP}/Contents/MacOS/Claude`
@@ -40,9 +45,15 @@ function run(cmd, args) {
   return { status: r.status, out: r.stdout ?? '', err: r.stderr ?? '', failed: r.error !== undefined || r.signal !== null }
 }
 
-// Who listens on the port: 'none', one { pid, names }, or throws when unsure.
+// Who listens: 'none', one { pid, names }, or throws when unsure. Before a port is chosen it looks at both and picks
+// Claude's (pickListener), then locks that port; after, it looks at the chosen port only.
+const isClaudePid = (pid) => { const r = run('/bin/ps', ['-p', String(pid), '-o', 'comm=']); return !r.failed && r.status === 0 && r.out.trim() === BINARY }
 function listener() {
-  return parseListener(run('/usr/sbin/lsof', ['-nP', `-iTCP:${PORT}`, '-sTCP:LISTEN', '-Fpn']), PORT)
+  if (PORT_LOCKED) return parseListener(run('/usr/sbin/lsof', ['-nP', `-iTCP:${PORT}`, '-sTCP:LISTEN', '-Fpn']), PORT)
+  const l = pickListener(run('/usr/sbin/lsof', ['-nP', LSOF_PORT_ARG, '-sTCP:LISTEN', '-Fpn']), isClaudePid)
+  if (l === 'none') return l
+  lockPort(l.port)
+  return { pid: l.pid, names: l.names }
 }
 
 // The same commands without blocking, so the owner check can run while the connection is being made.
@@ -77,13 +88,14 @@ async function checkOwnerFast(claudePid) {
 // A program that took the port after the owner check holds that end itself and is refused here; it never gets code.
 // One retry after 100 ms: a finished HTTP connection that closes between the two snapshots must not fail a
 // genuine run; a program holding the other end fails both looks.
-async function checkSocket(claudePid) {
+async function checkSocket(claudePid, sock = null) {
+  const localPort = sock === null ? null : sock.localPort
   const args = (pid) => ['-nP', '-a', '-p', String(pid), `-iTCP:${PORT}`, '-sTCP:ESTABLISHED', '-Fn']
   let r
   for (let i = 0; i < 2; i++) {
     if (i > 0) await new Promise((res) => setTimeout(res, 100))
     const [mine, theirs] = await Promise.all([runAsync('/usr/sbin/lsof', args(process.pid)), runAsync('/usr/sbin/lsof', args(claudePid))])
-    r = socketOwner(mine, theirs, PORT)
+    r = socketOwner(mine, theirs, PORT, localPort)
     if (r.ok) return
   }
   throw new Error(`${r.why} Stopping; nothing was sent.`)
@@ -116,12 +128,18 @@ function withDeadline(promise, ms, what) {
   ]).finally(() => clearTimeout(timer))
 }
 
-async function connect(deadline) {
+async function connect(deadline, pid) {
   const left = () => Math.max(1, (typeof deadline === 'function' ? deadline() : deadline) - Date.now())
+  // Each connection is checked (its other end held by the Claude checked before) before a byte is written.
+  const verified = async () => {
+    const p = verifiedSocket({ host: HOST, port: PORT, check: (sock) => checkSocket(pid, sock) })
+    try { return await withDeadline(p, left(), 'checking who answers on the debugger port') } catch (e) { p.then((s) => s.destroy(), () => {}); throw e }
+  }
+  const s1 = await verified()
   // The request and reading its body share one deadline that really aborts.
   const abort = new AbortController()
   const targets = await withDeadline(
-    fetch(`http://${HOST}:${PORT}/json/list`, { redirect: 'error', signal: abort.signal }).then(res => res.json()),
+    getJson(`http://${HOST}:${PORT}/json/list`, { signal: abort.signal, connect: () => s1 }),
     left(),
     'listing the debugger target',
   ).finally(() => abort.abort())
@@ -132,7 +150,8 @@ async function connect(deadline) {
   if (url.protocol !== 'ws:' || url.hostname !== HOST || url.port !== String(PORT) || url.username !== '' || url.password !== '') {
     throw new Error(`Unexpected debugger address ${url.href}`)
   }
-  const ws = new WebSocket(url)
+  const s2 = await verified()
+  const ws = new InspectorSocket(url, { connect: () => s2 }) // not the built-in WebSocket: it refuses port 6665 (a web "bad port")
   try {
     await withDeadline(
       new Promise((resolve, reject) => {
@@ -195,11 +214,12 @@ const IDENTIFY = `({ pid: process.pid, execPath: process.execPath, type: process
 // turns the user's "untick" into an open. Every close also clears that tick. It only sets `checked` (what the menu
 // shows): it never calls the item's click handler, so it can never reopen the debugger. Best effort, never throws.
 // It answers what it did, so the run can warn when the tick could not be cleared ({ found, ticked }: how many
-// matching items, and how many still show a tick afterwards; or { error }).
+// matching items, and how many still show a tick afterwards; or { error }). The label is matched by its start: newer Claude
+// adds the port ("Enable Main Process Debugger (localhost:6665)", 3 Dec 2026), and may no longer make it a checkbox.
 const UNTICK = `(() => { try {
   const menu = process.getBuiltinModule('module').createRequire(process.execPath)('electron').Menu.getApplicationMenu()
   let found = 0, ticked = 0
-  const walk = (items) => { for (const it of items) { if (it.label === 'Enable Main Process Debugger' && it.type === 'checkbox') { found++; it.checked = false; if (it.checked) ticked++ } if (it.submenu) walk(it.submenu.items) } }
+  const walk = (items) => { for (const it of items) { if (typeof it.label === 'string' && it.label.startsWith('Enable Main Process Debugger')) { found++; if (it.type === 'checkbox') { it.checked = false; if (it.checked) ticked++ } } if (it.submenu) walk(it.submenu.items) } }
   if (menu) walk(menu.items)
   return { found, ticked }
 } catch (e) { return { error: String(e?.message ?? e).slice(0, 120) } } })()`
@@ -1579,7 +1599,7 @@ const MENU_PROBE = `(() => {
   const menu = Menu.getApplicationMenu()
   if (!menu) return { found: false, why: 'no application menu' }
   const hits = []
-  const walk = (items, trail) => { for (const it of items) { const here = [...trail, it.label]; if (it.label === 'Enable Main Process Debugger') hits.push({ it, here }); if (it.submenu) walk(it.submenu.items, here) } }
+  const walk = (items, trail) => { for (const it of items) { const here = [...trail, it.label]; if (typeof it.label === 'string' && it.label.startsWith('Enable Main Process Debugger')) hits.push({ it, here }); if (it.submenu) walk(it.submenu.items, here) } }
   walk(menu.items, [])
   if (hits.length !== 1) return { found: false, why: hits.length + ' matching items' }
   const { it, here } = hits[0]
@@ -2768,7 +2788,11 @@ async function main() {
     claudePid = claudePidOf(run('/bin/ps', ['-ax', '-o', 'pid=,comm=']))
     const dyn = run('/usr/bin/codesign', ['--verify', `-R=${REQUIREMENT}`, String(claudePid)])
     if (dyn.failed || dyn.status !== 0) throw new Error(`The running Claude (pid ${claudePid}) did not pass the signing check: ${dyn.err.trim()}`)
-    if (listener() !== 'none') throw new Error(`Port ${PORT} is already open, so I did not wait for a tick.`)
+    // Claude already listening on either port means the debugger is already open.
+    const by = listenersByPort(run('/usr/sbin/lsof', ['-nP', LSOF_PORT_ARG, '-sTCP:LISTEN', '-Fpn']))
+    if (by !== 'none' && [...by.values()].some((owners) => [...owners.keys()].some(isClaudePid))) throw new Error('The debugger port is already open, so I did not wait for a tick.')
+    // Both ports stay watched: a port another program holds now may be Claude's by the click; the pid check decides.
+    const watchPorts = DEBUG_PORTS
     // Bound to the run that started me: if it goes away before the port opens, I stop waiting (and touch nothing).
     let parentGone = false
     process.stdin.on('end', () => { parentGone = true })
@@ -2779,10 +2803,23 @@ async function main() {
     // The Claude checked above must still be running: a restart while waiting would make the tick open a Claude whose
     // signature was not checked: stop instead, touching nothing.
     const claudeGone = () => { try { process.kill(claudePid, 0); return false } catch (e) { return e.code === 'ESRCH' } }
-    const waited = await waitForTick({
-      portNow: () => tcpProbe({ port: PORT, host: HOST }), sleep: (ms) => new Promise(r => setTimeout(r, ms)),
+    // Every watched port: only Claude's own listener is the click. A port another program (or nobody clear) holds just
+    // now is "not yet" for that look only, so it can neither hide a tick on the other port nor be locked; no listing or
+    // handshake goes to it. Each port has its own polling loop with the same window: a slow lookup on one port never
+    // delays the next look at the other (4 Dec 2026).
+    const waited = await waitForTickEach({
+      ports: watchPorts,
+      check: async (port) => {
+        const st = await probeDebugPorts({ host: HOST, ports: [port] })
+        if (st.state !== 'open') return null
+        let l
+        try { l = parseListener(await runAsync('/usr/sbin/lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpn']), port) } catch { return null }
+        if (l === 'none' || l.pid !== claudePid) return null
+        return st
+      }, sleep: (ms) => new Promise(r => setTimeout(r, ms)),
       stopped: () => parentGone || claudeGone(), windowMs: TICK.windowMs, pollMs: TICK.probeMs, hintsAtMs: [],
     })
+    if (waited.result === 'open') lockPort(waited.port.port)
     process.stdin.pause()
     if (waited.result === 'stopped' && !parentGone) { console.log('Stopped waiting: Claude quit or restarted. Nothing was touched. Run the command again.'); return 7 }
     if (waited.result === 'stopped') { console.log('Stopped waiting: the run that started me has ended. Nothing was touched.'); return 130 }
@@ -2792,7 +2829,7 @@ async function main() {
   } else {
     first = listener()
     if (first === 'none') {
-      console.log('Port 9229 is closed. In Claude, tick Developer > Enable Main Process Debugger, then run this again.')
+      console.log(`The debugger port (${DEBUG_PORTS.join(' or ')}) is closed. In Claude, tick Developer > Enable Main Process Debugger, then run this again.`)
       return 1
     }
     checkOwner(first)
@@ -2837,13 +2874,13 @@ async function main() {
       // The owner check runs while the connection is made; nothing is sent until it has passed, and a failed check stops
       // at once (a stand-in that never answers must not hold us until the deadline). A late connection is just closed.
       const owner = checkOwnerFast(claudePid)
-      const connecting = connect(() => deadline)
+      const connecting = connect(() => deadline, claudePid)
       connecting.catch(() => {})
       try { [first, conn] = await Promise.all([owner, connecting]) } catch (e) {
         connecting.then((c) => { try { c.ws.close() } catch {} }, () => {}) // whichever finished first, the connection is closed
         throw e
       }
-    } else conn = await connect(() => deadline)
+    } else conn = await connect(() => deadline, first.pid)
     await withDeadline(checkSocket(first.pid), Math.max(1, deadline - Date.now()), 'checking who holds the debugger connection')
     const who = await conn.evaluate(IDENTIFY)
     if (patient) deadline = Date.now() + BUDGET_MS

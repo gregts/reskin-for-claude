@@ -2,6 +2,8 @@
 // Every check answers one of three things (found / none / unknown), never "none" by default:
 // a failed command must not look like "nothing there".
 import { connect as netConnect, createServer } from 'node:net'
+import { request as httpRequest, Agent as HttpAgent } from 'node:http'
+import { createHash, randomBytes } from 'node:crypto'
 
 export const MIN_NODE_MAJOR = 22
 
@@ -37,7 +39,292 @@ export function pgrepState(r) {
   return { state: 'unknown', pids: [] }
 }
 
-// lsof -iTCP:9229 -sTCP:LISTEN: 0 with rows = open, 1 with nothing at all = closed, otherwise unknown.
+// Claude's debugger port. Newer Claude (first seen 3 Dec 2026 on 18.19841.1) opens it on 6665 (the menu item says "localhost:6665"); older versions
+// used Node's default 9229. Every check looks at both, newest first; a run talks only to the one that is open.
+export const DEBUG_PORTS = [6665, 9229]
+// The lsof argument that selects either port. One comma list, not one -i per port: with separate -i options lsof
+// exits 1 whenever one of them finds nothing, even when the other found a listener (checked 3 Dec 2026).
+export const LSOF_PORT_ARG = `-iTCP:${DEBUG_PORTS.join(',')}`
+// Which debugger port a listener's names (`127.0.0.1:6665`) are on: the port, or null when not exactly one known port.
+export function portOfNames(names) {
+  const ports = new Set((names ?? []).map((n) => Number(/:(\d+)$/.exec(String(n))?.[1])))
+  if (ports.size !== 1) return null
+  const [only] = ports
+  return DEBUG_PORTS.includes(only) ? only : null
+}
+// One TCP probe per debugger port: 'open' (with the port) when any accepts, 'closed' when all refuse, else 'unknown'.
+export async function probeDebugPorts({ host = '127.0.0.1', probe = tcpProbe, ports = DEBUG_PORTS } = {}) {
+  if (ports.length === 0) return { state: 'unknown' }
+  const res = await Promise.all(ports.map((port) => probe({ port, host })))
+  const i = res.findIndex((r) => r.state === 'open')
+  if (i >= 0) return { state: 'open', port: ports[i] }
+  return { state: res.every((r) => r.state === 'closed') ? 'closed' : 'unknown' }
+}
+
+// Node's built-in fetch and WebSocket refuse "bad ports" from the web's blocked-port list, and 6665 to 6669 are on it
+// (checked 3 Dec 2026: `fetch FAIL: bad port`). So the debugger is reached with these two small clients on node:http
+// and node:net instead, which have no such list. Same rules as before: no redirects, local only, one deadline.
+
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
+// GET a JSON document from a loopback address. Rejects on anything but a 200 (a redirect is never followed), on a body
+// over maxBytes, or bad JSON. The socket is always a direct one to that address (no agent, so no proxy from the
+// environment can carry the request elsewhere; 3 Dec 2026).
+export function getJson(url, { signal, maxBytes = 1_000_000, request = httpRequest, connect = netConnect } = {}) {
+  return new Promise((resolve, reject) => {
+    let req
+    try {
+      const u = new URL(url)
+      if (u.protocol !== 'http:' || !LOOPBACK.has(u.hostname)) throw new Error(`Not a loopback http: address: ${u.href}`)
+      const direct = { host: u.hostname.replace(/^\[|\]$/g, ''), port: Number(u.port) || 80 }
+      // A private one-shot agent whose only way to connect is `connect` (agent: false would make Node ignore a request's
+      // createConnection and open its own, unchecked connection: 3 Dec 2026). Not the global agent: no proxy settings.
+      const agent = new HttpAgent({ keepAlive: false, maxSockets: 1 })
+      agent.createConnection = () => connect(direct)
+      req = request(u, { method: 'GET', signal, agent, headers: { connection: 'close' } }, (res) => {
+        if (res.statusCode !== 200) { res.resume(); req.destroy(); reject(new Error(`The debugger answered HTTP ${res.statusCode}.`)); return }
+        const chunks = []
+        let bytes = 0
+        res.on('data', (d) => { bytes += d.length; if (bytes > maxBytes) req.destroy(new Error('The debugger answer was too large.')); else chunks.push(d) })
+        res.on('end', () => { req.destroy(); try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))) } catch { reject(new Error('The debugger answer was not JSON.')) } })
+        res.on('error', reject)
+      })
+    } catch (e) { reject(e); return }
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+// A TCP connection to host:port that `check()` has approved AFTER it connected and BEFORE anything is written: the
+// caller's check looks at this very connection (who holds its other end), so a listener that changed after an earlier
+// owner check gets no listing and no handshake (3 Dec 2026). A failed check or connection destroys the socket.
+export function verifiedSocket({ host, port, check, connect = netConnect }) {
+  return new Promise((resolve, reject) => {
+    let sock
+    try { sock = connect({ host, port }) } catch (e) { reject(e); return }
+    const fail = (e) => { try { sock.destroy() } catch {}; reject(e) }
+    sock.once('error', fail)
+    sock.once('connect', () => {
+      Promise.resolve().then(() => check(sock)).then(() => {
+        sock.off('error', fail)
+        if (sock.destroyed) reject(new Error('The debugger connection closed while it was being checked.'))
+        else resolve(sock)
+      }, fail)
+    })
+  })
+}
+
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+// The server's handshake answer (status line + header lines), RFC 6455 4.1: status 101, Upgrade: websocket, Connection
+// containing upgrade, the exact accept key, and no extension or subprotocol (none was asked for).
+export function handshakeOk(lines, accept) {
+  if (!Array.isArray(lines) || !/^HTTP\/1\.1 101(?: [^\r\n]*)?$/.test(lines[0] ?? '')) return false
+  const h = new Map()
+  for (const l of lines.slice(1)) {
+    const m = /^([^:\s]+):\s*(.*?)\s*$/.exec(l)
+    if (!m) return false
+    const k = m[1].toLowerCase()
+    h.set(k, h.has(k) ? `${h.get(k)}, ${m[2]}` : m[2])
+  }
+  return (h.get('upgrade') ?? '').toLowerCase() === 'websocket'
+    && (h.get('connection') ?? '').toLowerCase().split(',').map((t) => t.trim()).includes('upgrade')
+    && h.get('sec-websocket-accept') === accept
+    && !h.has('sec-websocket-extensions') && !h.has('sec-websocket-protocol')
+}
+// A minimal WebSocket client (RFC 6455) with the browser-style surface skin.mjs uses: onopen, onerror, onmessage({ data }),
+// onclose, send(text), close(). Loopback addresses only. Client frames are masked; a masked frame from the server, a bad
+// handshake, an unknown opcode, a bad fragment sequence, a long or fragmented control frame or a message over maxBytes
+// ends the connection. Pings are answered. onerror fires once, and only before the open (also when the other side just
+// hangs up during the handshake); onclose always fires last. Incoming bytes are queued and joined once a frame is whole,
+// so a large answer is not copied over and over.
+export class InspectorSocket {
+  constructor(url, { connect = netConnect, maxBytes = 64 * 1024 * 1024 } = {}) {
+    const u = new URL(url)
+    if (u.protocol !== 'ws:') throw new Error(`Not a ws: address: ${u.href}`)
+    if (!LOOPBACK.has(u.hostname)) throw new Error(`Not a loopback address: ${u.href}`)
+    this.onopen = null; this.onerror = null; this.onmessage = null; this.onclose = null
+    this.readyState = 0
+    this._chunks = []
+    this._have = 0
+    this._parts = null
+    this._partBytes = 0
+    this._max = maxBytes
+    this._done = false
+    this._erred = false
+    const key = randomBytes(16).toString('base64')
+    this._accept = createHash('sha1').update(key + WS_GUID).digest('base64')
+    const sock = this._sock = connect({ host: u.hostname.replace(/^\[|\]$/g, ''), port: Number(u.port) || 80 })
+    const hello = () => { if (this.readyState === 0) sock.write(`GET ${u.pathname}${u.search} HTTP/1.1\r\nHost: ${u.host}\r\nUpgrade: websocket\r\n` +
+      `Connection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`) }
+    // A socket already connected (and checked: verifiedSocket) gets the handshake at once; a new one on connect.
+    if (sock.connecting === false && !sock.destroyed) queueMicrotask(hello); else sock.once('connect', hello)
+    sock.on('data', (d) => this._data(d))
+    sock.on('error', () => this._fail())
+    sock.on('close', () => this._end())
+  }
+  // The first n queued bytes as one buffer (joins the queue only when needed), or null when fewer are queued.
+  _peek(n) {
+    if (this._have < n) return null
+    if (this._chunks[0].length < n) this._chunks = [Buffer.concat(this._chunks)]
+    return this._chunks[0]
+  }
+  _drop(n) {
+    const b = this._chunks[0]
+    if (b.length === n) this._chunks.shift(); else this._chunks[0] = b.subarray(n)
+    this._have -= n
+  }
+  _errorOnce() {
+    if (this._erred) return
+    this._erred = true
+    try { this.onerror?.({}) } catch {}
+  }
+  _data(d) {
+    if (this._done || this.readyState >= 2) return
+    this._chunks.push(d)
+    this._have += d.length
+    if (this.readyState === 0) {
+      const all = this._peek(this._have)
+      const i = all.indexOf('\r\n\r\n')
+      if (i < 0) { if (this._have > 16_384) this._fail(); return }
+      if (i > 16_384) { this._fail(); return } // a complete header over the cap is refused too
+      const lines = all.subarray(0, i).toString('latin1').split('\r\n')
+      this._drop(i + 4)
+      if (!handshakeOk(lines, this._accept)) { this._fail(); return }
+      this.readyState = 1
+      try { this.onopen?.({}) } catch {}
+    }
+    this._frames()
+  }
+  _frames() {
+    while (!this._done && this.readyState === 1) {
+      const h = this._peek(2)
+      if (h === null) return
+      const fin = (h[0] & 0x80) !== 0
+      const op = h[0] & 0x0f
+      if ((h[1] & 0x80) !== 0 || (h[0] & 0x70) !== 0) { this._fail(); return } // server frames are never masked; no extensions
+      const control = op >= 0x8
+      let len = h[1] & 0x7f
+      let off = 2
+      if (control && (!fin || len > 125)) { this._fail(); return }
+      if (len === 126) { const b = this._peek(4); if (b === null) return; len = b.readUInt16BE(2); off = 4 }
+      else if (len === 127) {
+        const b = this._peek(10)
+        if (b === null) return
+        const big = b.readBigUInt64BE(2)
+        if (big > BigInt(this._max)) { this._fail(); return }
+        len = Number(big); off = 10
+      }
+      if (!control && this._partBytes + len > this._max) { this._fail(); return }
+      const whole = this._peek(off + len)
+      if (whole === null) return
+      const payload = Buffer.from(whole.subarray(off, off + len))
+      this._drop(off + len)
+      if (op === 0x8) { this.close(); return }
+      if (op === 0x9) { this._write(0xa, payload); continue }
+      if (op === 0xa) continue
+      if (op === 0x1 || op === 0x2) { if (this._parts !== null) { this._fail(); return } this._parts = [] } // a new message inside an unfinished one
+      else if (op !== 0x0 || this._parts === null) { this._fail(); return } // unknown opcode, or a continuation of nothing
+      this._parts.push(payload)
+      this._partBytes += payload.length
+      if (fin) {
+        const text = Buffer.concat(this._parts).toString('utf8')
+        this._parts = null; this._partBytes = 0
+        try { this.onmessage?.({ data: text }) } catch {}
+      }
+    }
+  }
+  _write(op, payload) {
+    const n = payload.length
+    let head
+    if (n < 126) head = Buffer.from([0x80 | op, 0x80 | n])
+    else if (n < 65_536) { head = Buffer.alloc(4); head[0] = 0x80 | op; head[1] = 0x80 | 126; head.writeUInt16BE(n, 2) }
+    else { head = Buffer.alloc(10); head[0] = 0x80 | op; head[1] = 0x80 | 127; head.writeBigUInt64BE(BigInt(n), 2) }
+    const mask = randomBytes(4)
+    const body = Buffer.from(payload)
+    for (let i = 0; i < body.length; i++) body[i] ^= mask[i & 3]
+    this._sock.write(Buffer.concat([head, mask, body]))
+  }
+  send(text) {
+    if (this.readyState !== 1) throw new Error('The debugger connection is not open.')
+    this._write(0x1, Buffer.from(String(text), 'utf8'))
+  }
+  close() {
+    if (this._done || this.readyState >= 2) return
+    if (this.readyState === 0) { this.readyState = 2; try { this._sock.destroy() } catch {}; return }
+    try { this._write(0x8, Buffer.alloc(0)) } catch {}
+    this.readyState = 2
+    try { this._sock.end() } catch {}
+    setTimeout(() => { try { this._sock.destroy() } catch {} }, 500).unref()
+  }
+  _fail() {
+    if (this._done) return
+    if (this.readyState === 0) this._errorOnce()
+    this.readyState = 2
+    try { this._sock.destroy() } catch {}
+  }
+  _end() {
+    if (this._done) return
+    if (this.readyState === 0) this._errorOnce() // hung up during the handshake
+    this._done = true
+    this.readyState = 3
+    try { this.onclose?.({}) } catch {}
+  }
+}
+
+// Is CLAUDE's debugger listening? `r` is lsof <LSOF_PORT_ARG> -sTCP:LISTEN -Fp (spawnSync shape); `isClaude(pid)` says
+// true / false / null (could not tell). Open only when a listener is Claude; closed when nothing listens or every
+// listener is provably another program (say a developer's own `node --inspect` on 9229); anything unclear is unknown.
+// `again()` (optional, called only after every pid was looked up) is a fresh lsof listing in the same shape: "only
+// strangers" counts as closed only if the listeners are unchanged, since a stranger may have released the port, and
+// Claude taken it, while ps still showed the stranger (3 Dec 2026).
+export function claudePortState(r, isClaude, again = null) {
+  if (r.error || r.status === null) return { state: 'unknown', detail: 'lsof did not finish' }
+  const out = String(r.stdout).trim()
+  if (r.status === 1 && out === '' && String(r.stderr).trim() === '') return { state: 'closed', detail: '' }
+  if (r.status !== 0 || out === '' || String(r.stderr ?? '').trim() !== '') return { state: 'unknown', detail: `lsof exit ${r.status}: ${String(r.stderr).trim().slice(0, 200)}` }
+  const pids = []
+  for (const row of out.split('\n')) {
+    if (row.startsWith('p')) { const p = Number(row.slice(1)); if (!Number.isInteger(p) || p <= 0) return { state: 'unknown', detail: 'lsof answered in an unexpected form' }; pids.push(p) }
+    else if (!/^[fn]/.test(row)) return { state: 'unknown', detail: 'lsof answered in an unexpected form' }
+  }
+  if (pids.length === 0) return { state: 'unknown', detail: 'lsof answered in an unexpected form' }
+  const who = pids.map((p) => isClaude(p))
+  if (who.some((c) => c === true)) return { state: 'open', detail: out }
+  if (who.some((c) => c !== false)) return { state: 'unknown', detail: 'could not tell which program listens on the debugger port' }
+  if (again !== null) {
+    let r2
+    try { r2 = again() } catch { r2 = null }
+    if (!r2 || r2.error || r2.status !== 0 || String(r2.stderr ?? '').trim() !== '' || String(r2.stdout).trim() !== out) return { state: 'unknown', detail: 'the listeners changed while they were being checked' }
+  }
+  return { state: 'closed', detail: `only another program (pid ${pids.join(', ')}) listens on a debugger port, not Claude` }
+}
+// `ps -o comm= -p PID` (spawnSync shape) -> is that pid the Claude app? true / false (another program, or gone) / null.
+export function claudePidState(r, binary = CLAUDE_BINARY) {
+  if (r.error || r.status === null) return null
+  const comm = String(r.stdout ?? '').trim()
+  const err = String(r.stderr ?? '').trim()
+  if (r.status === 0 && comm !== '' && err === '') return comm === binary
+  // No such process: unclear too, never "not Claude": the pid listed a moment ago may have left and Claude taken the
+  // port since (3 Dec 2026). The caller looks again.
+  return null // a failed, partial or vanished answer never proves "not Claude"
+}
+// Several pids in ONE lookup (4 Dec 2026), so a capped check cannot spend its time on a stranger before reaching Claude:
+// `ps -o pid=,comm= -p A,B,...` (spawnSync shape) -> Map pid -> true / false / null, the same rules as claudePidState.
+// macOS ps leaves out a pid that has gone (exit 0 if any is listed, 1 if none): a pid not listed is null, never false.
+// A failed or odd answer makes every pid null.
+export function claudePidsState(r, pids, binary = CLAUDE_BINARY) {
+  const who = new Map(pids.map((p) => [p, null]))
+  if (r.error || r.status === null || (r.status !== 0 && r.status !== 1) || String(r.stderr ?? '').trim() !== '') return who
+  for (const row of String(r.stdout ?? '').split('\n')) {
+    if (row.trim() === '') continue
+    const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(row)
+    if (!m) return new Map(pids.map((p) => [p, null]))
+    const p = Number(m[1])
+    if (who.has(p)) who.set(p, m[2] === binary)
+  }
+  return who
+}
+
+// lsof <LSOF_PORT_ARG> -sTCP:LISTEN: 0 with rows = open, 1 with nothing at all = closed, otherwise unknown.
 export function portState(r) {
   if (r.error || r.status === null) return { state: 'unknown', detail: 'lsof did not finish' }
   if (r.status === 0 && String(r.stdout).trim() !== '') return { state: 'open', detail: String(r.stdout).trim() }
@@ -150,13 +437,23 @@ export const guardScript = ({ lsof = '/usr/sbin/lsof', pgrep = '/usr/bin/pgrep',
   // (Only when the earlier pass skipped Chrome because the run was still alive; `finWait` is for tests.)
   `fin() { case "$2" in /tmp/claude-skin-chrome.*) [ "$scd" = 1 ] && exit 0; n=0; case "$3" in ''|*[!0-9]*) ;; *) while [ $n -lt ${Number(finWait) | 0} ] && kill -0 "$3" 2>/dev/null; do sleep 1; n=$((n+1)); done;; esac; sc "$0" "$2" "$3";; esac; exit 0; }; ` +
   `f=$(mktemp /tmp/claude-skin-guard.XXXXXX); g=$(mktemp /tmp/claude-skin-guard.XXXXXX); trap 'rm -f "$f" "$g"' EXIT; trap 'exit 1' TERM INT HUP; ` +
+  // cl: is Claude's debugger (maybe) open? 1 (no) only when nothing listens on either port, or every listener is a pid
+  // that ps shows is not the Claude app (another program on the other port must not keep the guardian closing,
+  // 3 Dec 2026); anything unclear, including output not in lsof's -Fp form, counts as open (0), as before.
+  `cl() { lim ${lsof} -nP ${LSOF_PORT_ARG} -sTCP:LISTEN -Fp >"$f" 2>&1; rc=$?; out=$(cat "$f"); ` +
+  `if [ $rc -eq 1 ] && [ -z "$out" ]; then return 1; fi; [ $rc -eq 0 ] || return 0; n=0; ` +
+  `for row in $out; do case "$row" in f*) ;; p*) q=\${row#p}; case "$q" in ''|*[!0-9]*) return 0;; esac; n=$((n+1)); ` +
+  `c=$(lim ${ps} -o comm= -p "$q" 2>"$g"); prc=$?; [ -s "$g" ] && return 0; ` +
+  `if [ $prc -eq 0 ] && [ -n "$c" ]; then [ "$c" = "${CLAUDE_BINARY}" ] && return 0; else return 0; fi;; ` +
+  `*) return 0;; esac; done; [ $n -gt 0 ] || return 0; ` +
+  // Only strangers: closed only if a fresh listing is unchanged (a stranger may have let go and Claude taken the port).
+  `lim ${lsof} -nP ${LSOF_PORT_ARG} -sTCP:LISTEN -Fp >"$f" 2>&1 || return 0; [ "$(cat "$f")" = "$out" ] && return 1; return 0; }; ` +
   (Number.isInteger(early) && early > 0 && early < first
-    ? `s0=$(date +%s); sleep ${early}; case "$3" in ''|*[!0-9]*) ;; *) if ! kill -0 "$3" 2>/dev/null; then lim ${lsof} -nP -iTCP:9229 -sTCP:LISTEN >"$f" 2>&1; rc=$?; out=$(cat "$f"); ` +
-      `if [ $rc -eq 1 ] && [ -z "$out" ]; then exit 0; fi; lim "$0" "$1" close >/dev/null 2>&1; fi;; esac; w=$(( ${first} - ($(date +%s) - s0) )); [ $w -gt 0 ] && sleep $w; `
+    ? `s0=$(date +%s); sleep ${early}; case "$3" in ''|*[!0-9]*) ;; *) if ! kill -0 "$3" 2>/dev/null; then ` +
+      `if ! cl; then exit 0; fi; lim "$0" "$1" close >/dev/null 2>&1; fi;; esac; w=$(( ${first} - ($(date +%s) - s0) )); [ $w -gt 0 ] && sleep $w; `
     : `sleep ${first}; `) +
   `sc "$0" "$2" "$3"; i=0; ` +
-  `while [ $i -lt ${tries} ]; do lim ${lsof} -nP -iTCP:9229 -sTCP:LISTEN >"$f" 2>&1; rc=$?; out=$(cat "$f"); ` +
-  `if [ $rc -eq 1 ] && [ -z "$out" ]; then fin "$0" "$2" "$3"; fi; ` +
+  `while [ $i -lt ${tries} ]; do if ! cl; then fin "$0" "$2" "$3"; fi; ` +
   // Yield only to a Reskin run, never to any program that happens to bind that port (it would otherwise
   // switch this guardian off). Every run writes its pid to `run-pid` in Reskin's private folder ($4) when it takes the lock;
   // the guardian yields only when that file is a regular file of this user and exactly that pid holds the lock port. Another
@@ -272,7 +569,10 @@ TICK.recheckMs = 5_000
 // own limit is left, so it never runs past it
 // (and the /skin plugin allows at least 6 s more than the run's limit). A port still open after that one close is left
 // to guardian B, which stays on duty because the report then says "NOT confirmed closed" (exit 3).
-TICK.recheckBudgetMs = TICK.recheckMs + 4_000 + 6_000 + 300 + 4_000 + 700
+// lookMs (4 Dec 2026): each look's whole check (listings and process lookups together) is capped at this, so the budget
+// holds even when another program listens and the check needs extra lookups.
+TICK.lookMs = 4_000
+TICK.recheckBudgetMs = TICK.recheckMs + TICK.lookMs + 6_000 + 300 + TICK.lookMs + 700
 TICK.runLimitStartMs = TICK.runLimitMs + TICK.checkMs
 TICK.runLimitStartWantsMs = TICK.runLimitWantsMs + TICK.checkMs
 
@@ -768,7 +1068,8 @@ export const CLAUDE_BINARY = '/Applications/Claude.app/Contents/MacOS/Claude'
 // 12 since 9 Nov 2026: the health sampler skips boxes Claude forces clear (exactly !bg-transparent or bg-transparent!),
 // and a helper holds the sampler.
 // 13 since 15 Nov 2026: oled skin and Geist font added, and a helper holds its own copy of the set and its parts.
-export const HELPER_GEN = 13
+// 14 since 22 Nov 2026: Google Sans font added, and a helper holds its parts.
+export const HELPER_GEN = 14
 export const OUTDATED_WHY = 'Reskin was updated after the colour helper inside Claude started. Quit and reopen Claude once (that ends the old helper and its colours), then run /skin again.'
 export function liveSession(fs, dir, proc, { uid = process.getuid(), claudeStart } = {}) {
   // A folder or session file that cannot be trusted is not proof of a running helper: a helper lives only inside the
@@ -877,8 +1178,9 @@ export const FONT_STACKS = Object.freeze({
   commissioner: 'Commissioner, system-ui, sans-serif',
   jetbrains: 'JetBrains Mono, system-ui, sans-serif',
   geist: 'Geist, system-ui, sans-serif',
+  'google-sans': 'Google Sans, system-ui, sans-serif',
 })
-// Where each font can be downloaded for free (all ten are under the SIL Open Font License, google/fonts `ofl/`).
+// Where each font can be downloaded for free (all eleven are under the SIL Open Font License, google/fonts `ofl/`).
 // Reskin ships names only, never font files.
 export const FONT_LINKS = Object.freeze({
   'inter-tight': 'https://fonts.google.com/specimen/Inter+Tight',
@@ -891,6 +1193,7 @@ export const FONT_LINKS = Object.freeze({
   commissioner: 'https://fonts.google.com/specimen/Commissioner',
   jetbrains: 'https://fonts.google.com/specimen/JetBrains+Mono',
   geist: 'https://fonts.google.com/specimen/Geist',
+  'google-sans': 'https://fonts.google.com/specimen/Google+Sans',
 })
 // Old names that quietly mean a current font (3 Nov 2026: Inter Tight replaced Inter, and "inter" or "Inter" typed, or a
 // remembered "inter", means Inter Tight). Exact keys only.
@@ -941,10 +1244,12 @@ export const FONT_KEYS = Object.freeze(Object.keys(FONT_STACKS).flatMap((n) => [
 // today's font keys where they say the same (`plex` = [ui.font.plex], `plex-16` = [ui.font.plex, chat.size.16]), else
 // the ids joined by `~`. The empty look is null (nothing in the slot but the header sheet, if on).
 export const FONT_WEIGHTS = Object.freeze({
-  // Only weights each installed family really has (font files, 4 Nov 2026): Lato has no 500 or 600, Zen Maru Gothic no 600.
+  // Only weights each installed family really has (font files, 4 Nov 2026): Lato has no 500 or 600, Zen Maru Gothic no 600,
+  // Google Sans no 300 (22 Nov 2026: its weights run 400 to 700).
   'inter-tight': [300, 400, 500, 600], literata: [300, 400, 500, 600], plex: [300, 400, 500, 600], noto: [300, 400, 500, 600],
   roboto: [300, 400, 500, 600], lato: [300, 400], 'zen-maru': [300, 400, 500],
   commissioner: [300, 400, 500, 600], jetbrains: [300, 400, 500, 600], geist: [300, 400, 500, 600],
+  'google-sans': [400, 500, 600],
 })
 export const SECTIONS = Object.freeze({
   ui: Object.freeze({ label: 'Everything else', help: 'menus, buttons, settings and the rest', sizes: [], weights: [] }),
@@ -1463,9 +1768,9 @@ export function lookLines(ack, installed = null) {
       const tests = []
       if (f !== null) tests.push(['font', (x) => firstFamily(x.family) === fontFamily(f).toLowerCase()])
       if (z !== null) tests.push(['size', (x) => near(x.size, Number(z)) && (sec !== 'chat' || near(x.line, SIZE_LEADING[z]))])
-      let ww = w === null ? null : Number(w)
-      if (kind === 'headerEmph' && ww !== null && ww < 500) ww = ack.type === 'on' ? 500 : ww
-      if (ww !== null) tests.push(['weight', (x) => near(x.weight, ww)])
+      const ww = w === null ? null : Number(w)
+      // Active headers with the project headers on: at least max(weight, 500), the same rule as pageContradiction.
+      if (ww !== null) tests.push(['weight', kind === 'headerEmph' && ack.type === 'on' ? (x) => typeof x.weight === 'number' && x.weight >= Math.max(ww, 500) - 0.05 : (x) => near(x.weight, ww)])
       if (tests.length === 0) continue
       parts.push(`${words} ${tests.map(([t, fn]) => `${t} ${judge(kind, fn)}`).join(', ')}`)
     }
@@ -1504,11 +1809,37 @@ export async function waitForTick({ portNow, now = Date.now, sleep, stopped = ()
   }
   return { result: stopped() ? 'stopped' : 'timeout' }
 }
+// Tick mode with several debugger ports (4 Dec 2026): one waitForTick loop per port, all with the same window, so a slow
+// lookup on one port never delays the next look at another. check(port) -> an 'open' state, or null for "not yet"
+// (a thrown check is "not yet" too). The first port seen open wins at once; the other loops then stop and their answers
+// no longer count. Answers like waitForTick: { result: open|timeout|stopped, at?, port? }.
+export function waitForTickEach({ ports, check, stopped = () => false, onHint = () => {}, ...rest }) {
+  return new Promise((resolve) => {
+    if (ports.length === 0) { resolve({ result: 'timeout' }); return }
+    let winner = null
+    let left = ports.length
+    const ends = []
+    const last = () => resolve(stopped() ? { result: 'stopped' } : ends.find((e) => e.late) ?? { result: 'timeout' })
+    ports.forEach((port, i) => {
+      waitForTick({
+        ...rest,
+        stopped: () => winner !== null || stopped(),
+        onHint: i === 0 ? onHint : () => {},
+        portNow: async () => { try { return (await check(port)) ?? { state: 'unknown' } } catch { return { state: 'unknown' } } },
+      }).then((r) => {
+        if (winner !== null) return
+        if (r.result === 'open') { winner = r; resolve(r); return }
+        ends.push(r)
+        if (--left === 0) last()
+      }, () => { if (winner === null && --left === 0) last() })
+    })
+  })
+}
 
 // Is anything accepting connections on the debugger port? One plain TCP connect, nothing is sent, the
 // socket is destroyed on every outcome (connected, refused, error, timeout). 'open' / 'closed' (refused) / 'unknown'.
 // An open port says nothing about WHO listens: the owner is checked separately before any code is sent.
-export function tcpProbe({ port = 9229, host = '127.0.0.1', ms = 200, connect = netConnect } = {}) {
+export function tcpProbe({ port = DEBUG_PORTS[0], host = '127.0.0.1', ms = 200, connect = netConnect } = {}) {
   return new Promise((resolve) => {
     let done = false
     let sock = null
@@ -1528,9 +1859,9 @@ export function tcpProbe({ port = 9229, host = '127.0.0.1', ms = 200, connect = 
   })
 }
 
-// `lsof -nP -iTCP:9229 -sTCP:LISTEN -Fpn` output: 'none', one { pid, names }, or throws when unsure (same rules as before:
+// `lsof -nP <LSOF_PORT_ARG> -sTCP:LISTEN -Fpn` output: 'none', one { pid, names }, or throws when unsure (same rules as before:
 // exit 1 with no output at all is the only "none"; more than one owner is refused).
-export function parseListener(r, port = 9229) {
+export function parseListener(r, port = DEBUG_PORTS[0]) {
   if (r.failed) throw new Error('Could not run lsof, so the port state is unknown.')
   if (r.status === 1 && String(r.out).trim() === '' && String(r.err).trim() === '') return 'none'
   if (r.status !== 0) throw new Error(`lsof failed (${r.status}): ${String(r.err).trim()}`)
@@ -1547,14 +1878,55 @@ export function parseListener(r, port = 9229) {
   return { pid: only, names }
 }
 
+// `lsof -nP <LSOF_PORT_ARG> -sTCP:LISTEN -Fpn` output -> 'none', or the one debugger listener to use: { pid, names, port }.
+// One port in use: it must have exactly one owner (as parseListener). Both in use (another program on the other port, 3 Dec
+// 2026): the one whose only owner `isClaude(pid)` says is Claude is chosen, so a stranger on one port can
+// never stop the cleanup from finding Claude's debugger; anything less clear throws. Every owner, signature and socket
+// check still runs on the chosen one.
+export function listenersByPort(r) {
+  if (r.failed) throw new Error('Could not run lsof, so the port state is unknown.')
+  if (r.status === 1 && String(r.out).trim() === '' && String(r.err).trim() === '') return 'none'
+  if (r.status !== 0) throw new Error(`lsof failed (${r.status}): ${String(r.err).trim()}`)
+  const byPort = new Map() // port -> Map(pid -> names)
+  let pid = null
+  for (const row of String(r.out).split('\n')) {
+    if (row.startsWith('p')) pid = Number(row.slice(1))
+    else if (row.startsWith('n') && pid !== null) {
+      const port = Number(/:(\d+)$/.exec(row)?.[1])
+      if (!DEBUG_PORTS.includes(port)) throw new Error(`lsof listed ${row.slice(1)}, not a debugger port.`)
+      if (!byPort.has(port)) byPort.set(port, new Map())
+      const owners = byPort.get(port)
+      if (!owners.has(pid)) owners.set(pid, [])
+      owners.get(pid).push(row.slice(1))
+    }
+  }
+  if (byPort.size === 0) throw new Error('lsof answered without a listener line.')
+  return byPort
+}
+export function pickListener(r, isClaude) {
+  const byPort = listenersByPort(r)
+  if (byPort === 'none') return 'none'
+  const sole = (port) => { const o = byPort.get(port); if (o.size !== 1) return null; const [[p, names]] = o; return { pid: p, names, port } }
+  if (byPort.size === 1) {
+    const [port] = byPort.keys()
+    const one = sole(port)
+    if (one === null) throw new Error(`Port ${port} has ${byPort.get(port).size} owners; expected one.`)
+    return one
+  }
+  const claude = [...byPort.keys()].map(sole).filter((l) => l !== null && isClaude(l.pid) === true)
+  if (claude.length !== 1) throw new Error(`Both debugger ports are in use and ${claude.length === 0 ? 'neither' : 'both'} clearly belongs to Claude. Stopping.`)
+  return claude[0]
+}
+
 // Who holds the other end of OUR debugger connections, as the kernel reports it (not as the debugger
-// says). `mine` and `theirs` are `lsof -nP -a -p <pid> -iTCP:9229 -sTCP:ESTABLISHED -Fn` for this process and for the
+// says). `mine` and `theirs` are `lsof -nP -a -p <pid> -iTCP:<port> -sTCP:ESTABLISHED -Fn` for this process and for the
 // checked Claude. Every connection this process has to the port must end inside Claude, and there must be at least one:
 // a program that took the port between the owner check and the connect holds the other end itself, so it is refused
 // before anything is sent. Answers { ok: true } or { ok: false, why }; a failed or unclear lsof is never ok.
-export function socketOwner(mine, theirs, port = 9229) {
+export function socketOwner(mine, theirs, port = DEBUG_PORTS[0], localPort = null) {
   const rows = (r) => {
     if (r.failed) return null
+    if (String(r.err ?? '').trim() !== '') return null // a warning means the listing may be partial
     if (r.status === 1 && String(r.out).trim() === '') return []
     if (r.status !== 0) return null
     return String(r.out).split('\n').filter((l) => l.startsWith('n')).map((l) => l.slice(1))
@@ -1565,6 +1937,7 @@ export function socketOwner(mine, theirs, port = 9229) {
   const ours = a.map((n) => new RegExp(`^127\\.0\\.0\\.1:(\\d+)->127\\.0\\.0\\.1:${port}$`).exec(n)?.[1]).filter(Boolean)
   const claude = new Set(b.map((n) => new RegExp(`^127\\.0\\.0\\.1:${port}->127\\.0\\.0\\.1:(\\d+)$`).exec(n)?.[1]).filter(Boolean))
   if (ours.length === 0) return { ok: false, why: 'No debugger connection of mine was found.' }
+  if (localPort !== null && !ours.includes(String(localPort))) return { ok: false, why: 'The connection being checked was not in the listing.' }
   const stray = ours.filter((p) => !claude.has(p))
   if (stray.length > 0) return { ok: false, why: `The other end of my debugger connection is not held by Claude (local port ${stray.join(', ')}).` }
   return { ok: true }
@@ -1597,15 +1970,15 @@ export const TICK_HINT = 'No debugger yet. Developer is in the top menu bar, nex
 // fresh look decides the port state reported, whatever it says (an unreadable look is "unknown", never "closed"). Open:
 // one close, then one more fresh look, which is what the report reads. Skipped (port: null, keep the first look) only
 // when less than TICK.recheckBudgetMs of the run's limit is left.
-export async function secondLook({ look, close, sleep, leftMs, recheckMs = TICK.recheckMs, budgetMs = TICK.recheckBudgetMs }) {
+export async function secondLook({ look, close, sleep, leftMs, recheckMs = TICK.recheckMs, budgetMs = TICK.recheckBudgetMs, lookMs = TICK.lookMs }) {
   if (!(leftMs >= budgetMs)) return { port: null, stillClosedS: null, reopened: false, note: 'second look at the port skipped (too little time left in this run)' }
   await sleep(recheckMs)
-  const again = look()
+  const again = look(lookMs)
   if (again.state === 'closed') return { port: again, stillClosedS: recheckMs / 1000, reopened: false, note: null }
   if (again.state !== 'open') return { port: again, stillClosedS: null, reopened: false, note: `the second look at the port could not be read (${again.detail ?? 'no detail'})` }
   close()
   await sleep(300)
-  return { port: look(), stillClosedS: null, reopened: true, note: `debugger seen open again ${recheckMs / 1000} s after it was confirmed closed; tried to close it once more (the lines below say whether that worked)` }
+  return { port: look(lookMs), stillClosedS: null, reopened: true, note: `debugger seen open again ${recheckMs / 1000} s after it was confirmed closed; tried to close it once more (the lines below say whether that worked)` }
 }
 // The warning when the second look finds the port open again after the run had confirmed it closed.
 export const REOPENED_WARNING = 'the debugger opened again after this run had closed it, most likely from another click on Developer > Enable Main Process Debugger. Do not click that item again; the next /skin run asks when a click is needed.'
@@ -1651,4 +2024,137 @@ export function typeLine(ack) {
   }
   if (ack.type === 'off') return seen > 0 ? `type: off, but still showing on ${seen} ${of}${unread}: run /skin type off again, or press Cmd-R in Claude` : lost > 0 ? `type: off${unread}` : null
   return `type: unknown sheet (${seen} ${of} show one${unread}): run /skin type off`
+}
+
+// ---- Favourites 1, 2, 3 (22 Nov 2026) ----
+// Three saved combinations: a skin (a preset name, or `off` for Claude's own colours), a whole font look (a canonical look
+// key, or null for Claude's own fonts) and the project headers on or off. Kept in one private file beside prefs.json; the
+// tool alone reads, checks and writes it. A combination is saved only from one fresh answer of the colour helper (never
+// from what a band showed earlier), and applied through the same reviewed requests as the one-line command.
+export const FAV_SLOTS = 3
+export const FAV_FILE = 'favourites.json'
+const FAV_SKIN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+// One stored slot -> the clean combination, or null when it is not exactly one (an unreadable slot counts as empty).
+export function favOf(v) {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return null
+  const skin = v.skin
+  if (typeof skin !== 'string' || skin.length > 40 || !(skin === 'off' || FAV_SKIN.test(skin))) return null
+  let look = null
+  if (v.look !== null) {
+    if (typeof v.look !== 'string') return null
+    const ids = parseLook(v.look)
+    if (ids === null || ids.length === 0 || lookWhy(ids) !== null) return null
+    look = v.look
+  }
+  if (typeof v.headers !== 'boolean') return null
+  return { skin, look, headers: v.headers }
+}
+// The file -> { slots: [3 x combination|null], bad: [slot numbers that held something unreadable], error }. A missing
+// file is three empty slots. Anything else not exactly in the expected form (the private-file gates, another version,
+// slots that are not a list of three, any slot that is neither empty nor a combination) is an error for the whole file:
+// then no slot is used and nothing is written over it, so a damaged or newer file is never lost or half-trusted.
+export function readFavs(fs, dir, uid = process.getuid()) {
+  const r = readPrivateJson(fs, `${dir}/${FAV_FILE}`, { uid, max: 4_096 })
+  const empty = Array(FAV_SLOTS).fill(null)
+  if (r.missing) return { slots: empty, bad: [], error: null }
+  if (r.error) return { slots: empty, bad: [], error: r.error }
+  if (r.value.v !== 1) return { slots: empty, bad: [], error: 'unknown version' }
+  const raw = r.value.slots
+  if (!Array.isArray(raw) || raw.length !== FAV_SLOTS) return { slots: empty, bad: [], error: 'not in the expected form' }
+  const slots = raw.map((v) => (v === null ? null : favOf(v)))
+  const bad = slots.flatMap((s, i) => (s === null && raw[i] !== null ? [i + 1] : []))
+  if (bad.length) return { slots: empty, bad, error: `favourite ${bad.join(' and ')} could not be read` }
+  return { slots, bad: [], error: null }
+}
+export const favFileValue = (slots) => ({ v: 1, slots: slots.map((s) => (s === null ? null : { skin: s.skin, look: s.look, headers: s.headers })) })
+// A typed slot number: exactly 1, 2 or 3.
+export const favSlot = (w) => (typeof w === 'string' && /^[1-9]$/.test(w) && Number(w) <= FAV_SLOTS ? Number(w) : null)
+// The colour helper's answer to `check` -> { fav } or { why }. Every part must be proven by that one answer: the skin by
+// its name (a built-in skin that `isPreset` knows, or off), the fonts by the slot's look, the headers by the slot itself.
+// A `check` answer counts only when the helper said ok and read every Claude page in one stable sample (the same rule
+// bandClaims uses). 3 Dec 2026: a failed read-back must never show "saved" or "Now on".
+export function checkReadable(ack) {
+  if (!ack || typeof ack !== 'object' || ack.action !== 'check' || ack.ok !== true) return false
+  const s = ack.sample
+  const pages = s && s.stable === true && Array.isArray(s.pages) && s.pages.length > 0 ? s.pages : null
+  return pages !== null && pages.every((p) => p && typeof p === 'object' && !p.error)
+}
+// Does a readable check answer's own page sample contradict the fonts or headers the helper reports? (A failed insert can
+// leave the intended typography recorded: 3 Dec 2026.) Answers the part in words, or null. Unchecked is not a contradiction.
+export function pageContradiction(ack) {
+  const pages = Array.isArray(ack?.sample?.pages) ? ack.sample.pages : []
+  const ids = typeof ack.font === 'string' ? parseLook(ack.font) : null
+  const fontOn = Array.isArray(ids) && ids.length > 0
+  // Headers and fonts share one sheet and its marker: on whenever either is on, off when both are. A page whose marker
+  // could not be read proves nothing either way.
+  if (pages.some((p) => typeof p?.typeMarker !== 'boolean')) return ack.type === 'on' ? 'the project headers' : 'the fonts'
+  if ((ack.type === 'on' || fontOn) && pages.some((p) => p?.typeMarker === false)) return ack.type === 'on' ? 'the project headers' : 'the fonts'
+  if (ack.type !== 'on' && !fontOn && pages.some((p) => p?.typeMarker === true)) return 'the project headers'
+  if (fontOn && lookLines(ack).some((l) => l.includes('DO NOT match'))) return 'the fonts'
+  // Headers on: the sampled headers must show the sheet's size and weights (14px, quiet 400, active at least 500), or
+  // the font picker's own header size and weight when the look sets them.
+  if (ack.type === 'on') {
+    const pick = (slot) => { const id = fontOn ? ids.find((x) => slotOf(x) === slot) : undefined; return id ? Number(valueOf(id)) : null }
+    const size = pick('headers.size') ?? 14
+    const weight = pick('headers.weight') ?? 400
+    const num = (v) => typeof v === 'number' && Number.isFinite(v)
+    for (const p of pages) {
+      const h = p?.look?.header, e = p?.look?.headerEmph
+      if (h && typeof h === 'object' && ((num(h.size) && Math.abs(h.size - size) > 0.05) || (num(h.weight) && Math.abs(h.weight - weight) > 0.05))) return 'the project headers'
+      if (e && typeof e === 'object' && ((num(e.size) && Math.abs(e.size - size) > 0.05) || (num(e.weight) && e.weight < Math.max(weight, 500) - 0.05))) return 'the project headers'
+    }
+  }
+  return null
+}
+// provenSkin(ack): the skin this answer proves is SHOWING ('off', a name, or 'unknown'), from the page samples (the
+// health check, as the band uses). The helper's stored name alone is never enough: a failed insert can leave the
+// requested name stored while the old colours show (3 Dec 2026).
+export function favFromCheck(ack, { isPreset, provenSkin }) {
+  if (ack === null || ack === undefined || ack.action !== 'check') return { why: 'The colour helper did not answer, so nothing was saved. Try again in a moment.' }
+  if (!checkReadable(ack)) return { why: 'Claude\'s pages could not be read just now, so what is on could not be proven and nothing was saved. Try again in a moment.' }
+  const cur = ack.current
+  if (cur !== 'off' && !(typeof cur === 'string' && FAV_SKIN.test(cur) && isPreset(cur) === true)) return { why: 'The colours on now are not one of Reskin\'s built-in skins (or could not be told), so nothing was saved. Pick a skin in the band (or /skin <name>), then save again.' }
+  const wrong = pageContradiction(ack)
+  if (wrong !== null) return { why: `What Claude shows does not match ${wrong} the colour helper reports, so nothing was saved. Run /skin check, or apply them again, then save.` }
+  if (typeof provenSkin !== 'function' || provenSkin(ack) !== cur) return { why: `The colours showing now could not be proven to be ${cur === 'off' ? "Claude's own" : cur}, so nothing was saved. Run /skin check, or put the skin on again, then save.` }
+  if (ack.type !== 'on' && ack.type !== 'off') return { why: 'Whether the project headers are on could not be told, so nothing was saved. Run /skin type on or /skin type off, then save again.' }
+  let look = null
+  if (ack.font !== null) {
+    const ids = typeof ack.font === 'string' ? parseLook(ack.font) : null
+    if (ids === null || lookWhy(ids) !== null) return { why: 'The fonts on now could not be proven, so nothing was saved. Run /skin font off (or apply your fonts again), then save again.' }
+    look = ids.length === 0 ? null : ack.font
+  }
+  return { fav: { skin: cur, look, headers: ack.type === 'on' } }
+}
+// A combination in plain words, one line: "oled · Chat text: Google Sans, 15px; Everything else: Google Sans · project
+// headers on".
+export function favWords(f) {
+  const skin = f.skin === 'off' ? "Claude's own colours" : f.skin
+  const fonts = f.look === null ? "Claude's own fonts" : describeLook(parseLook(f.look)).join('; ')
+  return `${skin} · ${fonts} · project headers ${f.headers ? 'on' : 'off'}`
+}
+// The one-line command's parts for a combination (runSetParts), and the tick that carries all of it when no helper runs.
+export const favLine = (f) => ({ skin: f.skin, font: f.look === null ? 'off' : { key: f.look }, type: f.headers })
+export const favTickArgs = (f) => ['tick', f.skin, `--want-font=${f.look ?? 'off'}`, `--want-type=${f.headers ? 'on' : 'off'}`]
+// Does one fresh `check` answer show exactly this combination? Unknown is never a match.
+export function favMatches(f, ack, { provenSkin } = {}) {
+  if (!checkReadable(ack) || pageContradiction(ack) !== null) return false
+  if (typeof provenSkin !== 'function' || provenSkin(ack) !== f.skin) return false
+  const font = ack.font === null ? null : typeof ack.font === 'string' ? ack.font : undefined
+  const look = font === undefined ? undefined : font === null ? null : parseLook(font)?.length === 0 ? null : font
+  return ack.current === f.skin && look === f.look && (ack.type === 'on' || ack.type === 'off') && (ack.type === 'on') === f.headers
+}
+// The machine line the mod reads: what each slot holds (null = empty), with the words and the tick that would start it.
+export const favsJson = (slots, extra = {}) => `FAVS: ${JSON.stringify({ ...extra, slots: slots.map((s) => (s === null ? null : { ...s, words: favWords(s), tick: favTickArgs(s) })) })}`
+// One combination's steps, for the first plain line of an apply: what went on, what failed, what was not tried.
+// colourState: 'done' | 'failed' | 'noanswer'; parts: runSetParts' parts (state sent/failed/noanswer/skipped), judged
+// against `final` (the last proven pair, or null).
+export function favPartsLine(n, colourState, parts, final) {
+  const word = { done: 'done', failed: 'failed', noanswer: 'no answer' }
+  const out = [`skin ${word[colourState] ?? 'not tried'}`]
+  for (const p of parts) {
+    const what = p.action.startsWith('font-') ? 'fonts' : 'headers'
+    out.push(`${what} ${p.state === 'skipped' ? 'not tried' : p.state === 'noanswer' ? 'no answer' : p.state === 'failed' ? 'failed' : final !== null && p.is(final) ? 'done' : 'not proven'}`)
+  }
+  return `Favourite ${n} only partly went on: ${out.join(', ')}. /skin check shows what is on now.`
 }

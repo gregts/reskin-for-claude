@@ -5,9 +5,9 @@
 // is still read strictly: it sets the open opener's accent, the row's helper state and the dropdown's starting value;
 // it is no longer shown in the opener labels.
 import { displayName } from './logic'
-import type { Band, BandRow, Claim, NowOn, Proof } from '../types'
+import type { Band, BandRow, Claim, FavSlot, NowOn, Proof } from '../types'
 // The band's state types live in the plugin's types contract (it must be self-contained); re-exported here.
-export type { Band, BandRow, Claim, NowOn, Proof }
+export type { Band, BandRow, Claim, FavSlot, NowOn, Proof }
 
 export const SKINS_OPENER = 'skin-skins-open'
 export const FONTS_OPENER = 'skin-fonts-open'
@@ -46,12 +46,12 @@ export function proofOf(stdout: string): Proof {
   return { helper, skin, sidebar, mode, accent }
 }
 
-export type RowId = 'skins' | 'fonts' | 'sidebar'
+export type RowId = 'skins' | 'fonts' | 'sidebar' | 'favs'
 // The band's starting state (type Band, in ../types): one row open at most (the fonts row's own data lives in the fonts card atom; `row: 'fonts'` is never
 // stored here, the fonts card being open is that). rowId: a new number on every opening, so a late answer for a row
 // that was closed or replaced is dropped. gen: a new number whenever the look may change, so a read begun before that
 // never shows. touched: the user changed a dropdown in this opening, so a read never overwrites the choice.
-export const BAND0: Band = { on: false, row: null, rowId: 0, helper: 'unread', drafts: { skin: 'off', sidebar: 'on' }, touched: false, busy: false, checking: 0, status: '', proof: null, proofId: 0, gen: 0, now: null }
+export const BAND0: Band = { on: false, row: null, rowId: 0, helper: 'unread', drafts: { skin: 'off', sidebar: 'on' }, touched: false, busy: false, checking: 0, status: '', proof: null, proofId: 0, gen: 0, now: null, favs: null, favPick: 1, favView: 'manage' }
 
 // The six chips: light page, sidebar, accent, then dark page, sidebar, accent, read from the skin's own preset file.
 const HEX6 = /^#[0-9a-f]{6}$/
@@ -120,7 +120,7 @@ export function rowState(helper: string): { controls: boolean; setup: boolean; t
 
 // The one-line answer after a band run: the tool's first plain line, cut short (the full answer is in /skin log).
 export function bandStatusOf(stdout: string, stderr: string, exitCode: number): string {
-  const line = [...stdout.split('\n'), ...stderr.split('\n')].map(l => l.trim()).find(l => l !== '' && !/^(LOOK|PORT_STATE|RESULT|CHILD_READY|PLAN):/.test(l) && !l.startsWith('['))
+  const line = [...stdout.split('\n'), ...stderr.split('\n')].map(l => l.trim()).find(l => l !== '' && !/^(LOOK|FAVS?|PORT_STATE|RESULT|CHILD_READY|PLAN):/.test(l) && !l.startsWith('['))
   const text = line ?? (exitCode === 0 ? 'Done.' : `Did not finish (exit ${exitCode}).`)
   // Shown on its own wrapping line, so only a runaway line is cut.
   return text.length > 400 ? `${text.slice(0, 399)}…` : text
@@ -135,3 +135,80 @@ export function bandWord(args: string): boolean | 'bad' | null {
   if (w.length === 2 && (w[1] === 'on' || w[1] === 'off')) return w[1] === 'on'
   return 'bad'
 }
+
+// ---- Favourites 1, 2, 3 (22 Nov 2026) ----
+// Three numbered buttons on the band's line, after a Favourites opener. Each holds one combination the tool saved (skin,
+// fonts, sizes, weights, project headers). A press on a filled number puts it all on at once through the colour helper
+// (`fav <n>`), never a tick; an empty number opens the Favourites row on that slot. The tool alone reads and writes the
+// favourites file; the mod only shows its FAVS line, read strictly.
+export const FAV_OPENER = 'skin-favs-open'
+export const FAV_COUNT = 3
+export const favKey = (n: number) => `skin-fav-${n}`
+export const favOfKey = (key: string): number | null => { const m = /^skin-fav-([1-3])$/.exec(key); return m ? Number(m[1]) : null }
+export const FAV_LABEL = 'Favourites'
+// The tool's apply runs up to: checks (about 15 s), colour 10 s, fonts 30 s, headers 30 s, its proof 10 s.
+export const FAV_LIMIT_MS = 110_000
+// The tick a favourite carries when no colour helper runs: exactly `tick <skin|off> --want-font=<look|off> --want-type=on|off`.
+const LOOK_KEY = /^[a-z0-9][a-z0-9.~-]{0,239}$/
+export function favTickOk(a: unknown): a is string[] {
+  return Array.isArray(a) && a.length === 4 && a[0] === 'tick' && typeof a[1] === 'string' && (a[1] === 'off' || (NAME.test(a[1]) && a[1].length <= 40))
+    && typeof a[2] === 'string' && a[2].startsWith('--want-font=') && (a[2] === '--want-font=off' || LOOK_KEY.test(a[2].slice(12)))
+    && (a[3] === '--want-type=on' || a[3] === '--want-type=off')
+}
+export const favTickFor = (skin: string, look: string | null, headers: boolean): string[] => ['tick', skin, `--want-font=${look ?? 'off'}`, `--want-type=${headers ? 'on' : 'off'}`]
+const plainText = (t: unknown, max: number): string | null => (typeof t === 'string' && t.length <= max && !/[\u0000-\u001f\u007f]/.test(t) ? t : null)
+function favSlotOf(v: unknown): FavSlot | null | undefined {
+  if (v === null) return null
+  if (typeof v !== 'object' || Array.isArray(v)) return undefined
+  const o = v as Record<string, unknown>
+  const skin = typeof o.skin === 'string' && (o.skin === 'off' || (NAME.test(o.skin) && o.skin.length <= 40)) ? o.skin : null
+  const look = o.look === null ? null : typeof o.look === 'string' && LOOK_KEY.test(o.look) ? o.look : undefined
+  const words = plainText(o.words, 400)
+  if (skin === null || look === undefined || typeof o.headers !== 'boolean' || words === null || !favTickOk(o.tick)) return undefined
+  // The tick is built here from the slot's own checked fields; one the tool sent that says anything else is refused.
+  const tick = favTickFor(skin, look, o.headers)
+  if (o.tick.length !== tick.length || o.tick.some((x, i) => x !== tick[i])) return undefined
+  return { skin, look, headers: o.headers, words, tick }
+}
+// The tool's last `FAVS: {json}` line -> the three slots (null = empty) and the helper state, or null when it is not
+// exactly in the expected form (then the band shows the numbers plain and claims nothing).
+export function favsOf(stdout: string): { helper: string; slots: (FavSlot | null)[] } | null {
+  const line = stdout.split('\n').filter(l => l.startsWith('FAVS: ')).at(-1)
+  if (line === undefined) return null
+  let j: unknown
+  try { j = JSON.parse(line.slice(6)) } catch { return null }
+  if (j === null || typeof j !== 'object') return null
+  const o = j as Record<string, unknown>
+  if (!Array.isArray(o.slots) || o.slots.length !== FAV_COUNT) return null
+  const slots = o.slots.map(favSlotOf)
+  if (slots.some(s => s === undefined)) return null
+  return { helper: typeof o.helper === 'string' && /^[a-z]{1,12}$/.test(o.helper) ? o.helper : 'unread', slots: slots as (FavSlot | null)[] }
+}
+// The tool's `FAV: {json}` line after a press: which slot, what happened, the helper state.
+export type FavResult = { slot: number; state: 'on' | 'partial' | 'unproven' | 'refused'; helper: string; skin: string | null }
+export function favResultOf(stdout: string): FavResult | null {
+  const line = stdout.split('\n').filter(l => l.startsWith('FAV: ')).at(-1)
+  if (line === undefined) return null
+  let j: unknown
+  try { j = JSON.parse(line.slice(5)) } catch { return null }
+  if (j === null || typeof j !== 'object') return null
+  const o = j as Record<string, unknown>
+  if (typeof o.slot !== 'number' || !Number.isInteger(o.slot) || o.slot < 1 || o.slot > FAV_COUNT) return null
+  if (o.state !== 'on' && o.state !== 'partial' && o.state !== 'unproven' && o.state !== 'refused') return null
+  const skin = typeof o.skin === 'string' && (o.skin === 'off' || (NAME.test(o.skin) && o.skin.length <= 40)) ? o.skin : null
+  return { slot: o.slot, state: o.state, helper: typeof o.helper === 'string' && /^[a-z]{1,12}$/.test(o.helper) ? o.helper : 'unread', skin }
+}
+// The Favourites row: a slot dropdown, Save (or Replace) and Clear; the buttons run fixed tool arguments.
+export const favOptions = (favs: readonly (FavSlot | null)[] | null) =>
+  Array.from({ length: FAV_COUNT }, (_, i) => ({ value: String(i + 1), label: `Favourite ${i + 1}${favs !== null && favs[i] === null ? ' (empty)' : ''}` }))
+export const favPickOf = (v: string): number => { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= FAV_COUNT ? n : 1 }
+export function favActionOf(button: 'apply' | 'reset' | 'setup', b: Pick<Band, 'favs' | 'favPick'>): Action {
+  const n = b.favPick >= 1 && b.favPick <= FAV_COUNT ? b.favPick : 1
+  if (button === 'apply') return { runner: 'quick', args: ['fav', 'save', String(n)] }
+  const slot = b.favs?.[n - 1] ?? null
+  if (button === 'reset') return slot === null ? null : { runner: 'quick', args: ['fav', 'clear', String(n)] }
+  return slot !== null ? { runner: 'tick', args: favTickFor(slot.skin, slot.look, slot.headers) } : null
+}
+export const favHolds = (n: number, slot: FavSlot | null) => (slot === null ? `Favourite ${n} is empty. Save puts what is on now into it.` : `${n} holds: ${slot.words}`)
+export const favNeedsHelper = (n: number) => `Favourite ${n} needs the colour helper, which is not running in this Claude yet.`
+export const favNow = (n: number) => `favourite ${n}`

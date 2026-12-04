@@ -174,7 +174,7 @@ test('skin-auto: usage errors exit 2, change nothing and still print the status 
 test('skin-auto --check is read-only and reports each requirement', () => {
   const r = sh('skin-auto.mjs', ['--check'])
   assert.ok([0, EXIT.refused].includes(r.status))
-  for (const word of ['Node', 'Claude desktop app installed', 'Google Chrome: ', 'Port 9229']) assert.ok(r.stdout.includes(word), word)
+  for (const word of ['Node', 'Claude desktop app installed', 'Google Chrome: ', 'The debugger port is closed']) assert.ok(r.stdout.includes(word), word)
   assert.match(r.stdout, /PORT_STATE: (closed|open|unknown)/)
   assert.match(r.stdout, /RESULT: (ok|refused)/)
 })
@@ -205,7 +205,7 @@ test('skin-auto refuses when port 9229 is already taken (nothing is clicked)', a
     assert.ok(!r.stdout.includes('menu ticked'))
     assert.ok(!r.stdout.includes('throwaway Chrome ready')) // refused before starting anything
     if (/Your own Chrome is open|Claude desktop app is not running/.test(text)) return ctx.skip('an earlier precheck refused first on this machine')
-    assert.match(text, /Port 9229 is already open/) // the precise reason
+    assert.match(text, /The debugger port is already open/) // the precise reason
   } finally {
     server.close()
   }
