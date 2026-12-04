@@ -75,6 +75,16 @@ test('A1: the Developer Mode first step shows in the list, /skin about, the card
   expect(CARD.devMode).toContain('Claude restarts')
 })
 
+test('the lean card (5 Dec 2026): Developer Mode says to run the command again, time-up warns, nothing changed, no em dash', () => {
+  expect(CARD.devMode).toBe('No Developer menu? Turn on Help › Troubleshooting › Enable Developer Mode (Claude restarts), then run your command again.')
+  expect(CARD.timeUp).toBe('Time is up. Do not click the menu now. Run your command again.')
+  expect(CARD.applyingRemove).toBe('Got it. Removing the skin now.')
+  expect(TIME_UP).toMatch(/^Time is up and nothing was changed\./)
+  expect(ABOUT).toContain('After updating Reskin, follow the release notes. When they say to quit and reopen Claude')
+  expect(ABOUT).not.toMatch(/keyboard shortcut/i)
+  for (const s of Object.values(CARD)) expect(s).not.toContain('\u2014')
+})
+
 test('A2: an unread Mac appearance is said plainly, never guessed as light', () => {
   const t = listText([{ name: 'nord', mode: 'auto' }], 'unknown')
   expect(t).toContain('I could not read your Mac\'s appearance')
@@ -406,8 +416,8 @@ test('the tick prompt and disclosure show while the run is still waiting, not af
     const ui = await $.ui.mount({ plugin: 'skin', surface, ...BAND })
     expect(await ui.find({ type: 'Text', text: 'Reskin · Dracula' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: 'Developer › Enable Main Process Debugger' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^To enable the skin, click .*A Chrome inspect tab will open .*within a second or two\. You can then safely close that tab\./ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /skins stay on until Claude quits or you type \/skin remove/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^To enable the skin, click .*A Chrome inspect tab opens and the skin goes on within a second or two\. Close that tab afterwards\./ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Skins stay until Claude quits or you type \/skin off\./ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /only apps on this Mac/ })).toBeUndefined() // the risk line lives in /skin about
     expect(await ui.find({ type: 'Text', text: /How it works: \/skin about/ })).toBeDefined()
     if (surface === 'terminal') expect(await ui.find({ type: 'Text', text: '60 s' })).toBeDefined()
@@ -475,11 +485,11 @@ test('the card follows the run: the no-Chrome message, the 10 s nudge, then "app
   const running = $.command.run(cmd('dracula'))
   await clock.advance(0)
   const look = async (text: string | RegExp) => { const ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND }); const f = await ui.find({ type: 'Text', text }); await ui.unmount(); return f }
-  expect(await look(/Inspector session is active. Click OK/)).toBeDefined()
+  expect(await look(/Claude will probably pause and show a message saying Inspector session is active. Click OK/)).toBeDefined()
   expect(await look(/chrome:\/\/inspect/)).toBeUndefined()
   expect(await look(/Later skins/)).toBeUndefined() // this run's disclosure named no helper
   expect(await look(/Still waiting/)).toBeUndefined()
-  expect(await look(/No Developer menu\? Turn on Help › Troubleshooting › Enable Developer Mode first/)).toBeDefined() // A1, while waiting
+  expect(await look(/No Developer menu\? Turn on Help › Troubleshooting › Enable Developer Mode \(Claude restarts\), then run your command again/)).toBeDefined() // A1, while waiting
   step(); await clock.advance(0)
   expect(await look(/Still waiting/)).toBeDefined()
   step(); await clock.advance(0)
@@ -570,9 +580,15 @@ test('the card names the right Chrome case, with no "may", from the tool\'s own 
   // No Chrome: the debugger stays on until the message is closed, so the card must not say "almost instantly".
   const noChrome = cardParagraph({ skin: 'dracula', where: 'message' }).join('')
   expect(noChrome).toContain('Click OK')
-  expect(noChrome).toContain('as soon as that message is closed')
-  expect(noChrome).not.toContain('almost instantly')
-  expect(cardParagraph({ skin: 'dracula', where: 'chrome-starts' }).join('')).toContain('Chrome will start')
+  expect(noChrome).toContain('Reskin then turns the debugger off by itself.')
+  expect(noChrome).not.toContain('almost at once')
+  expect(noChrome).not.toContain('as soon as')
+  expect(noChrome).toContain('Claude will probably pause')
+  expect(noChrome).toContain('If a Chrome inspect tab opens instead, close it.') // Chrome not found is the same disclosure
+  const removingChrome = cardParagraph({ skin: 'remove', where: 'chrome-running' }).join('')
+  expect(removingChrome).toContain('Reskin then turns the debugger off by itself.')
+  expect(removingChrome).not.toContain('almost at once')
+  expect(cardParagraph({ skin: 'dracula', where: 'chrome-starts' }).join('')).toContain('Chrome starts with an inspect tab')
 })
 
 test('/skin about explains the click and its one risk, and runs nothing', OPTS, async ($, on) => {
@@ -595,10 +611,13 @@ test('/skin about explains the click and its one risk, and runs nothing', OPTS, 
 
 test('the card is the signed-off paragraph: enable, menu path, Chrome tab, a second or two, off, stays until quit', () => {
   const [before, after] = cardParagraph({ skin: 'dracula', where: 'chrome-running' })
-  expect(`${before}${CARD.menu}${after}`).toBe('To enable the skin, click Developer › Enable Main Process Debugger in the top menu bar. A Chrome inspect tab will open and the skin will be applied automatically within a second or two. You can then safely close that tab. Reskin turns the debugger off again almost instantly, and skins stay on until Claude quits or you type /skin remove.')
+  expect(`${before}${CARD.menu}${after}`).toBe('To enable the skin, click Developer › Enable Main Process Debugger in the top menu bar. A Chrome inspect tab opens and the skin goes on within a second or two. Close that tab afterwards. Reskin turns the debugger off again almost at once. Skins stay until Claude quits or you type /skin off.')
   const removing = cardParagraph({ skin: 'remove', where: 'chrome-running' }).join(CARD.menu)
   expect(removing).toMatch(/^To remove the skin/)
-  expect(removing).not.toContain('stay on')
+  expect(removing).not.toContain('Skins stay')
+  expect(removing).toContain('the skin comes off. Close that tab afterwards.')
+  expect(removing).not.toContain('second or two')
+  expect(cardParagraph({ skin: 'remove', where: 'message' }).join('')).not.toContain('second or two')
   // The risk facts moved to /skin about.
   expect(ABOUT).toContain('other apps on this Mac could also reach Claude')
   expect(ABOUT).toContain('stays on until it is closed with OK')
@@ -1050,14 +1069,14 @@ describe('no-skin tick', () => {
   test('card text: start, then the fixed disclosure, then the plan; the fallback line says the same', () => {
     for (const where of ['chrome-running', 'chrome-starts', 'message'] as const) {
       const text = cardParagraph({ skin: 'off', where, start: true, plan: 'turns on the project headers' }).join(CARD.menu)
-      expect(text).toMatch(/^To start the colour helper, click Developer › Enable Main Process Debugger in the top menu bar\./)
+      expect(text).toMatch(/^To start the colour helper \(the small part of Reskin that keeps later changes click-free\), click Developer › Enable Main Process Debugger in the top menu bar\./)
       expect(text).toContain(START_FACTS)
-      expect(text).toContain(`${START_FACTS} It also turns on the project headers.`)
-      expect(text).not.toMatch(/skin will be applied|remove the skin|skins stay on/)
+      expect(text).toContain(`${START_FACTS} This also turns on the project headers.`)
+      expect(text).not.toMatch(/skin goes on|remove the skin|Skins stay/)
     }
-    expect(cardParagraph({ skin: 'off', where: 'message', start: true, plan: '' }).join('')).toMatch(/A Claude page may reload once\.$/)
-    expect(START_FACTS).toBe('No skin is put on. Any Reskin skin is taken off. A Claude page may reload once.')
-    expect(startStatus('turns on the project headers', 60)).toBe(`Reskin: to start the colour helper, click Developer > Enable Main Process Debugger once (60 s). ${START_FACTS} It also turns on the project headers.`)
+    expect(cardParagraph({ skin: 'off', where: 'message', start: true, plan: '' }).join('')).toMatch(/a Claude window may reload once\.$/)
+    expect(START_FACTS).toBe('No skin is put on, any Reskin skin is taken off, and a Claude window may reload once.')
+    expect(startStatus('turns on the project headers', 60)).toBe(`Reskin: to start the colour helper, click Developer > Enable Main Process Debugger once (60 s). ${START_FACTS} This also turns on the project headers.`)
     expect(startStatus('', 60).endsWith('reload once.')).toBe(true)
     expect(cardFacts(`${START_READY}${PLAN_LINE}`)).toMatchObject({ start: true, helper: true, where: 'chrome-running' })
     expect(cardFacts(START_READY).start).toBe(true)
@@ -1154,7 +1173,7 @@ test('the no-skin card: title, disclosure and plan from a PLAN line split across
   expect(w.statuses).toContain(startStatus('sets the fonts (Everything else: IBM Plex Sans; Chat text: the same font as everything else, 14px) and turns on the project headers, as last time', 60))
   const ui = await $.ui.mount({ plugin: 'skin', surface: 'desktop', ...BAND })
   expect(await ui.find({ type: 'Text', text: 'Reskin · colour helper' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^To start the colour helper, click Developer › Enable Main Process Debugger.*No skin is put on\. Any Reskin skin is taken off\. A Claude page may reload once\. It also sets the fonts \(Everything else: IBM Plex Sans.*and turns on the project headers, as last time\.$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^To start the colour helper \(the small part of Reskin that keeps later changes click-free\), click Developer › Enable Main Process Debugger.*No skin is put on, any Reskin skin is taken off, and a Claude window may reload once\. This also sets the fonts \(Everything else: IBM Plex Sans.*and turns on the project headers, as last time\.$/ })).toBeDefined()
   await ui.unmount()
   finish()
   await clock.advance(0)

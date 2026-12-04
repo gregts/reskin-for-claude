@@ -385,7 +385,7 @@ export const register: Register = (on, options) => {
           </Box>
           {waiting
             ? <Text color={DIM} wrap="wrap">{before}<Text bold color={DIM}>{CARD.menu}</Text>{after}</Text>
-            : <Text>{c.start ? CARD.applyingStart : c.helper ? CARD.applyingHelper : CARD.applying}</Text>}
+            : <Text>{c.start ? CARD.applyingStart : c.skin === 'remove' || c.skin === 'off' ? CARD.applyingRemove : c.helper ? CARD.applyingHelper : CARD.applying}</Text>}
           {waiting && <Text color={DIM} wrap="wrap">{CARD.devMode}</Text>}
           {waiting && c.nudged && <Text color={ACCENT}>{c.left === 0 ? CARD.timeUp : CARD.nudge}</Text>}
           {waiting && !c.nudged && c.left === 0 && <Text color={ACCENT}>{CARD.timeUp}</Text>}

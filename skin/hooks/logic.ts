@@ -287,7 +287,7 @@ export function hiddenHead(name: string, h: { claude: 'dark' | 'light'; needs: '
     `To see it, open Claude's Settings and set Appearance to ${Needs}, or pick a light-and-dark skin (see /skin list), which follows Claude.`
 }
 
-export const TIME_UP = 'Time is up and nothing was applied. Do not click the menu item now; if you already did, quit and reopen Claude. No Developer menu? Turn on Help › Troubleshooting › Enable Developer Mode first (Claude restarts). To try again, run the same command.'
+export const TIME_UP = 'Time is up and nothing was changed. Do not click the menu item now; if you already did, quit and reopen Claude. No Developer menu? Turn on Help › Troubleshooting › Enable Developer Mode first (Claude restarts). To try again, run the same command.'
 
 // Did a switch find no helper (so the skin needs a tick)?
 export const noHelper = (stdout: string) => /No colour helper is running/.test(stdout)
@@ -321,8 +321,8 @@ export function planOf(text: string): string | null {
   } catch { return null }
 }
 // The no-skin tick's fixed disclosure, on the card and in the fallback line alike.
-export const START_FACTS = 'No skin is put on. Any Reskin skin is taken off. A Claude page may reload once.'
-export const startFacts = (plan: string) => `${START_FACTS}${plan ? ` It also ${plan}.` : ''}`
+export const START_FACTS = 'No skin is put on, any Reskin skin is taken off, and a Claude window may reload once.'
+export const startFacts = (plan: string) => `${START_FACTS}${plan ? ` This also ${plan}.` : ''}`
 // The one-line fallback where no card is drawn.
 export const startStatus = (plan: string, seconds: number) => `Reskin: to start the colour helper, click Developer > Enable Main Process Debugger once (${seconds} s). ${startFacts(plan)}`
 
@@ -332,33 +332,41 @@ export const CARD = {
   menu: 'Developer › Enable Main Process Debugger',
   about: 'How it works: /skin about',
   nudge: 'Still waiting for the click.',
-  timeUp: 'Ran out? Type /skin again.',
+  timeUp: 'Time is up. Do not click the menu now. Run your command again.',
   // A1: shown under the paragraph while waiting for the click.
-  devMode: 'No Developer menu? Turn on Help › Troubleshooting › Enable Developer Mode first (Claude restarts).',
+  devMode: 'No Developer menu? Turn on Help › Troubleshooting › Enable Developer Mode (Claude restarts), then run your command again.',
   applying: 'Got it. Painting now. Undo any time with /skin off.',
   // After the click, when the colour helper will stay.
   applyingHelper: 'Painting now. Later skins need no click until Claude quits.',
   // After the click on a no-skin tick: nothing is painted.
   applyingStart: 'Starting the colour helper. Later changes need no click until Claude quits.',
+  // After the click on a tick that takes the skin away.
+  applyingRemove: 'Got it. Removing the skin now.',
   startTitle: 'colour helper',
 } as const
 
 // The paragraph: [before the menu path, after it]. `skin` is the run's preset, or "remove" for a tick that takes the
 // skin away.
 export function cardParagraph(card: { skin: string; where: Where; start?: boolean; plan?: string }): [string, string] {
+  // The lean card (5 Dec 2026): short sentences read against the countdown. 'message' also covers a Chrome the tool
+  // could not find (same disclosure), so it keeps the tab fallback. After OK, Reskin still finishes its step, so the
+  // debugger-off line names no timing there; a removal can wait for a reload, so it names none either.
+  const tab = card.where === 'chrome-starts' ? 'Chrome starts with an inspect tab' : 'A Chrome inspect tab opens'
+  const message = (done: string) => ` in the top menu bar. Claude will probably pause and show a message saying Inspector session is active. Click OK, and ${done}. If a Chrome inspect tab opens instead, close it. Reskin then turns the debugger off by itself.`
   if (card.start) {
     const what = card.where === 'message'
-      ? ' in the top menu bar. Claude will show a message saying Inspector session is active. Click OK, and the colour helper will start within a second or two. Reskin turns the debugger off again as soon as that message is closed.'
-      : ` in the top menu bar. ${card.where === 'chrome-starts' ? 'Chrome will start with an inspect tab' : 'A Chrome inspect tab will open'} and the colour helper will start within a second or two. You can then safely close that tab. Reskin turns the debugger off again almost instantly.`
-    return ['To start the colour helper, click ', `${what} ${startFacts(card.plan ?? '')}`]
+      ? message('the helper starts within a second or two')
+      : ` in the top menu bar. ${tab} and the helper starts within a second or two. Close that tab afterwards. Reskin turns the debugger off again almost at once.`
+    return ['To start the colour helper (the small part of Reskin that keeps later changes click-free), click ', `${what} ${startFacts(card.plan ?? '')}`]
   }
   const removing = card.skin === 'remove' || card.skin === 'off'
   const before = removing ? 'To remove the skin, click ' : 'To enable the skin, click '
-  const done = removing ? 'the skin will be removed' : 'the skin will be applied automatically'
+  // A removal may reload a page and check again, so it names no timing.
+  const done = removing ? 'the skin comes off' : 'the skin goes on within a second or two'
   const what = card.where === 'message'
-    ? ` in the top menu bar. Claude will show a message saying Inspector session is active. Click OK, and ${done} within a second or two. Reskin turns the debugger off again as soon as that message is closed`
-    : ` in the top menu bar. ${card.where === 'chrome-starts' ? 'Chrome will start with an inspect tab' : 'A Chrome inspect tab will open'} and ${done} within a second or two. You can then safely close that tab. Reskin turns the debugger off again almost instantly`
-  const end = removing ? '.' : ', and skins stay on until Claude quits or you type /skin remove.'
+    ? message(done)
+    : ` in the top menu bar. ${tab} and ${done}. Close that tab afterwards. ${removing ? 'Reskin then turns the debugger off by itself.' : 'Reskin turns the debugger off again almost at once.'}`
+  const end = removing ? '' : ' Skins stay until Claude quits or you type /skin off.'
   return [before, `${what}${end}`]
 }
 
@@ -406,7 +414,7 @@ export const ABOUT = [
   'Skins switch with no click until Claude quits. /skin off removes colours; /skin remove removes colours, type changes and the helper. Quitting Claude clears both.',
   '',
   'Type is optional and starts off. It needs the colour helper: apply a skin first, or run /skin type on --tick (no skin), then use /skin type on. It sets project headers to 14px: quiet projects in the main text colour at weight 400; projects with a session running, waiting or unread in the accent at weight 500; the current chat\'s project also in the accent at 500 with a thin accent stripe at the left of its header. It sets the shared sidebar row text size to 13px, which can affect other sidebar text. /skin type off removes the type changes.',
-  'After updating Reskin, quit and reopen Claude, apply a skin again, then run /skin type on if you want the type changes.',
+  'After updating Reskin, follow the release notes. When they say to quit and reopen Claude (needed when the colour helper changed), do that, apply a skin again, then run /skin type on if you want the type changes.',
   '',
   'Fonts (in copies that have them) are optional too: /skin font list, /skin font <name> [size], /skin font off. A size from 12 to 16 (for example /skin font plex 14) sets chat text and the message box only; while it is on, Claude\'s own Transcript text size has no effect on them. A font changes chat text, replies, the message box, buttons and the sidebar; code and the large serif titles stay Claude\'s. Reskin checks the font is installed first. While one is on, Claude\'s own font menu has no effect on that text. After Claude restarts, the next skin brings the headers and font back by itself.',
   'No skin needed: /skin type on --tick, /skin font <name> [size] --tick, /skin font <name> type on --tick and /skin fonts --tick (in copies with fonts) start the colour helper with one tick and put no skin on. Any Reskin skin is taken off, a Claude page may reload once, and the headers and font you had last time come back too (the card lists them before you click). If a colour helper is already running, they need no tick: use the same command without --tick. /skin off --tick still takes the skin and the helper away.',
