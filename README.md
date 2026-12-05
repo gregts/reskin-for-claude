@@ -8,6 +8,10 @@
 - **Bigger project headers** in the Code tab's sidebar, coloured by activity.
 - **An optional band** above the message box to switch all of it without typing.
 
+**Easier on the eyes:** soft light skins, a pure black oled dark skin, and chat text sizes in the full flavour (Claude
+removed its own Transcript text size setting in November). It never edits `Claude.app` and needs no admin password;
+quitting Claude takes the full flavour's colours, fonts and headers off.
+
 Choose colours, fonts or larger project headers, each on its own. With the full flavour nothing changes until you
 apply it, and the band is optional; the light flavour starts on Dracula until you pick another skin.
 
@@ -93,7 +97,7 @@ not come with a skin. All of them were taken in the Code tab of the Claude deskt
 | **solarized**, shown with Noto Sans<br>![solarized, dark and light, shown with Noto Sans](screenshots/solarized.png) | **tokyo-night**, shown with Commissioner<br>![tokyo-night, dark and light, shown with Commissioner](screenshots/tokyo-night.png) |
 | **vs**, shown with Roboto<br>![vs, dark and light, shown with Roboto](screenshots/vs.png) | |
 
-The pictures show the full flavour with a font. The light flavour gives nearly the same colours in the Code tab: a few
+The pictures show the full flavour with a font. The light flavour gives nearly the same colours in the Code tab: nine
 dark halves differ so Claude agrees to paint them, most slightly and One's warning colour clearly, and the sidebar is
 Claude's own paler shade.
 
@@ -101,7 +105,8 @@ Every skin also has a short name, its first three letters: `/skin dra`, `/skin n
 (`/skin owl` for night-owl). Old and common names work too (`tokyo-night-day`, `rose-pine-dawn`, `catppuccin-latte`).
 
 **Too bright?** Try one, solarized or nord. **Miss the cream?** Try classic, rose-pine (Dawn) or solarized light.
-**OLED screen?** Try oled: a true black page and sidebar with calm, warm text (its light half is classic's).
+**OLED screen?** Try oled: in the full flavour, a true black page and sidebar with calm, warm text (its light half is
+classic's; the light flavour keeps Claude's slightly paler sidebar).
 
 Reskin brings Dracula, Nord, Catppuccin, Gruvbox, Tokyo Night, Rosé Pine, Solarized, Kanagawa, GitHub, One Dark and
 One Light, Ayu, Night Owl and VS Code-style themes to the Claude desktop app, each in light and dark, plus its own
@@ -289,8 +294,8 @@ fonts, whether each is installed, and where to download it).
 - It needs the colour helper. With no helper yet, `/skin fonts --tick` (or `/skin font plex 14 --tick`, or
   `/skin font plex type on --tick`) starts it with one click and puts no skin on; or apply a skin first. After that,
   fonts need no click.
-- While a Reskin font is on, Claude's own font menu has no effect on the text using it. While a Reskin chat size is on,
-  Claude's Transcript text size has no effect on chat text.
+- While a Reskin font is on, Claude's own font menu has no effect on the text using it. On Claude versions that still
+  have a Transcript text size setting, it has no effect on chat text while a Reskin chat size is on.
 - `/skin check` says, per part, whether the font, size and weight on screen match. `/skin font off` or `/skin remove`
   takes the fonts off; `/skin off` keeps them.
 - Closing the row hides its controls; the fonts, sizes and weights you applied stay on. Type `/skin fonts` to reopen
@@ -336,8 +341,8 @@ the helper (like `/skin remove`), so after it the next skin needs `/skin <name>`
 
 ## What it never does
 
-The light flavour only sets colours through Claude's official mod colours and keeps one shared setting (the skin
-name) in Claude's mod store. It opens no debugger and runs nothing outside Claude Code. The rest of this section is
+The light flavour only sets colours through Claude's official mod colours and keeps its settings (the chosen
+skin and any custom colours or saved skins) on your Mac. It opens no debugger and runs nothing outside Claude Code. The rest of this section is
 about the full flavour.
 
 - It never patches Claude's files and never changes Claude's settings, including Appearance.
